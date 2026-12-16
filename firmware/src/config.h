@@ -2,22 +2,35 @@
 #pragma once
 #include <Arduino.h>
 
-constexpr const char* FW_VERSION = "1.1.0";
+#include <vector>
+
+constexpr const char* FW_VERSION = "1.2.0";
 constexpr uint16_t    BEACON_PORT = 8788;  // サーバーが「ここにいるよ」と知らせてくるUDPポート
+
+constexpr size_t MAX_NETWORKS = 8, MAX_CERTS = 8;
+
+// 覚えているWi-Fi 1つ分
+struct WifiNet {
+  String ssid, pass;
+  String user, anon;          // 大学のWi-Fi用。user が空ならふつうのWi-Fi。anon は外から見えるID(空なら user)
+  String eap = "peap";        // peap / ttls
+  std::vector<String> certs;  // 信頼した証明書のSHA-256。古い順
+
+  bool uni() const { return user.length() > 0; }
+};
 
 struct Config {
   String  name;    // 表示名(日本語OK)
-  String  ssid, pass;
-  String  user, anon;  // 大学のWi-Fi用。user が空ならふつうのWi-Fi。anon は外から見えるID(空なら user)
-  String  eap;         // peap / ttls
-  String  cert;        // 信頼した証明書のSHA-256
+  std::vector<WifiNet> nets;
   String  host;    // 空なら自動でさがす。"192.168.1.5:8787" や "https://example.com" のように固定もできる
   String  key;     // 公開サーバーの合言葉
   String  role;    // auto / hall / mic / imu / display
   uint8_t bright;  // 明るさ 0〜100
+  bool    quiet;   // 音を鳴らさない
 
   void load();
   void save() const;
+  bool saveNets() const;
 };
 
 extern Config config;

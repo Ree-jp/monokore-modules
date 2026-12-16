@@ -12,7 +12,7 @@ extern "C" esp_err_t (*esp_crt_bundle_attach_fn)(void* conf);
 
 namespace eap {
 
-static char trusted[65];  // つなぎ直す前にだけ書きかえる
+static char trusted[MAX_CERTS][65];  // つなぎ直す前にだけ書きかえる。空きは空文字
 
 // Wi-Fi側のタスクが書き、fresh を立てる。ループ側が読み終えて倒すまで上書きしない
 static struct {
@@ -45,7 +45,8 @@ static int check(void*, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
     return 0;
   }
   for (int i = 0; i < 32; ++i) snprintf(sha + i * 2, 3, "%02x", hash[i]);
-  if (strcmp(sha, trusted) == 0) return 0;
+  for (const auto& t : trusted)
+    if (strcmp(sha, t) == 0) return 0;
 
   *flags = MBEDTLS_X509_BADCERT_NOT_TRUSTED;  // ここで止まるので、パスワードは送られない
   if (!fresh) {
@@ -71,19 +72,21 @@ static esp_err_t attach(void* p) {
 
 void off() { esp_wifi_sta_enterprise_disable(); }
 
-void connect() {
+void connect(const WifiNet& n) {
   off();  // 前の設定を消してから入れ直す
   fresh = false;
-  strlcpy(trusted, config.cert.c_str(), sizeof(trusted));
+  memset(trusted, 0, sizeof(trusted));
+  for (size_t i = 0; i < n.certs.size() && i < MAX_CERTS; ++i)
+    strlcpy(trusted[i], n.certs[i].c_str(), sizeof(trusted[i]));
 
-  const bool ttls = config.eap == "ttls";
+  const bool ttls = n.eap == "ttls";
   esp_eap_client_set_eap_methods(ttls ? ESP_EAP_TYPE_TTLS : ESP_EAP_TYPE_PEAP);
   esp_eap_client_use_default_cert_bundle(true);  // 確認を必須にする
   esp_crt_bundle_attach_fn = attach;             // そのうえで、確かめ方を自前のものにする
 
-  const String& outer = config.anon.length() ? config.anon : config.user;
-  WiFi.begin(config.ssid.c_str(), ttls ? WPA2_AUTH_TTLS : WPA2_AUTH_PEAP, outer.c_str(),
-             config.user.c_str(), config.pass.c_str(), nullptr, nullptr, nullptr,
+  const String& outer = n.anon.length() ? n.anon : n.user;
+  WiFi.begin(n.ssid.c_str(), ttls ? WPA2_AUTH_TTLS : WPA2_AUTH_PEAP, outer.c_str(),
+             n.user.c_str(), n.pass.c_str(), nullptr, nullptr, nullptr,
              ttls ? ESP_EAP_TTLS_PHASE2_PAP : -1);
 }
 

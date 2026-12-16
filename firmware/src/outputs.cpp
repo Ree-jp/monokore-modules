@@ -81,7 +81,7 @@ static void drawLcd(const std::vector<Item>& list, const Item* cur, bool flash) 
   if (!cur) {
     canvas.setTextDatum(textdatum_t::middle_center);
     canvas.setTextColor(TFT_YELLOW);
-    const bool fresh = config.ssid.isEmpty();
+    const bool fresh = config.nets.empty();
     canvas.drawString(fresh ? "スマホのBluetoothで" : link_::serverUp() ? "つなぎ方を" : "サーバーを", w / 2, h / 2 - 14);
     canvas.drawString(fresh ? "せっていしてね" : link_::serverUp() ? "えらんでね" : "さがしています", w / 2, h / 2 + 8);
     canvas.setTextColor(TFT_WHITE);
@@ -157,7 +157,7 @@ static void drawSeg(const Item* cur, bool dim) {
   }
   char buf[16];
   if (cur) mk::segText(cur->value, cur->dec, cur->segUnit, buf, sizeof(buf));
-  else strcpy(buf, config.ssid.isEmpty() ? " 5Et" : link_::serverUp() ? "----" : "Conn");
+  else strcpy(buf, config.nets.empty() ? " 5Et" : link_::serverUp() ? "----" : "Conn");
   // 抜き差しに気づけるよう、同じ内容でも1秒ごとに書く
   static uint32_t wroteAt = 0;
   if (lastSeg != buf || millis() - wroteAt > 1000) {
@@ -201,9 +201,13 @@ void next() {
   cycleAt = millis();
 }
 
+static void beep(float hz, uint32_t ms) {
+  if (!config.quiet && M5.Speaker.isEnabled()) M5.Speaker.tone(hz, ms);
+}
+
 void identify() {
   identifyUntil = millis() + 3000;
-  if (M5.Speaker.isEnabled()) M5.Speaker.tone(1760, 150);
+  beep(1760, 150);
 }
 
 const char* list() {
@@ -234,7 +238,7 @@ void tick() {
 
   bool alert = false;
   for (const Item& it : list) alert |= it.alert;
-  if (alert && !wasAlert && M5.Speaker.isEnabled()) M5.Speaker.tone(2000, 300);
+  if (alert && !wasAlert) beep(2000, 300);
   wasAlert = alert;
 
   const bool identifying = (int32_t)(identifyUntil - now) > 0;

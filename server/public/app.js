@@ -211,7 +211,7 @@ function nodeCard(n) {
   const shown = state.links.filter((l) => l.target === n.id).map((l) => OPS[l.op].name(KEYS[l.a.key].label));
   return el("article", { className: `card node${n.online ? "" : " offline"}` },
     el("h3", {}, n.name),
-    el("p", { className: "sub" }, `${ROLES[n.role].label}・${n.board}${n.online ? "" : "・つながっていません"}`),
+    el("p", { className: "sub" }, `${ROLES[n.role].label}・${n.board}${n.quiet && n.outs.includes("beep") ? "・音なし" : ""}${n.online ? "" : "・つながっていません"}`),
     n.problem && el("p", { className: "problem" }, n.problem),
     el("div", { className: "body" },
       ...ROLES[n.role].keys.filter((k) => k in n.values).map((k) => el("div", { className: "value" },
@@ -288,14 +288,18 @@ linkForm.onsubmit = (e) => {
   $("#link-dialog").close();
 };
 
+$("#csv-every").onchange = (e) => ($("#csv").href = `/api/csv?every=${e.target.value}`);
+
 // ---- モジュールの設定 -------------------------------------------------
 const nodeForm = $("#node-form");
 let editing = null;
 function openNode(id) {
   const n = nodeOf(id);
-  editing = { id, name: n.name, bright: n.bright, role: n.want };
+  editing = { id, name: n.name, bright: n.bright, role: n.want, quiet: n.quiet };
   nodeForm.elements.name.value = n.name;
   nodeForm.bright.value = n.bright;
+  nodeForm.quiet.checked = n.quiet;
+  nodeForm.quiet.closest("label").hidden = !n.outs.includes("beep");
   nodeForm.role.value = n.want;
   $("#node-dialog").showModal();
 }
@@ -304,6 +308,7 @@ nodeForm.onsubmit = (e) => {
   const f = nodeForm.elements, cmd = (c) => send({ c: "node", id: editing.id, cmd: c });
   if (f.name.value.trim() !== editing.name) cmd({ c: "name", name: f.name.value.trim() });
   if (Number(f.bright.value) !== editing.bright) cmd({ c: "bright", v: Number(f.bright.value) });
+  if (f.quiet.checked !== editing.quiet) cmd({ c: "quiet", v: f.quiet.checked });
   if (f.role.value !== editing.role) cmd({ c: "role", role: f.role.value });
   $("#node-dialog").close();
 };
@@ -344,6 +349,16 @@ async function refreshBle() {
   box.hidden = !ble.cert?.sha;
   for (const dd of document.querySelectorAll("#ble-cert dd")) dd.textContent = ble.cert?.[dd.dataset.f] || "（なし）";
   if (first) box.scrollIntoView({ block: "center" });
+  $("#ble-quiet").checked = !!i.quiet;
+  $("#ble-quiet-row").hidden = !i.outs.includes("beep");
+  try { renderNets(await ble.mod.nets(), i); } catch { renderNets([], i); } // ペアリングを断ると読めない
+}
+
+function renderNets(nets, i) {
+  $("#ble-nets").hidden = !nets.length;
+  $("#ble-nets ul").replaceChildren(...nets.map(([ssid, uni, certs]) => el("li", {},
+    el("span", {}, ssid, " ", el("small", {}, [i.wifi && i.ssid === ssid && "つながっています", uni && `大学用・信頼した証明書 ${certs}枚`].filter(Boolean).join("・"))),
+    el("button", { type: "button", onclick: () => bleDo({ c: "forget", ssid }, `${ssid} を忘れました`) }, "忘れる"))));
 }
 
 /** 命令を送って、結果を文で知らせる */
@@ -379,8 +394,8 @@ $("#ble-connect").onclick = async (e) => {
     const i = ble.info;
     $("#ble-values").textContent = "";
     // 何台も続けて設定しやすいよう、前に入れたWi-Fiの名前を出しておく(パスワードは保存しない)
-    $("#ble-wifi").elements.ssid.value = i.ssid || localStorage.getItem("ssid") || "";
-    wifiForm.uni.checked = !!i.uni;
+    $("#ble-wifi").elements.ssid.value = i.ssid ? "" : localStorage.getItem("ssid") || "";
+    wifiForm.uni.checked = false;
     wifiForm.uni.onchange();
     $("#ble-name").elements.name.value = i.name;
     $("#ble-role").elements.role.value = i.want;
@@ -424,7 +439,7 @@ onSubmit("#ble-wifi", async (f) => {
   const uni = f.uni.checked ? { user: f.user.value.trim(), anon: f.anon.value.trim(), eap: f.eap.value } : {};
   if (!(await bleDo({ c: "wifi", ssid: f.ssid.value, pass: f.pass.value, ...uni, ...serverSetting() }, "送りました。Wi-Fiにつながるのを待っています…"))) return;
   localStorage.setItem("ssid", f.ssid.value);
-  await waitOnline(f.uni.checked ? 45 : 15);
+  await waitOnline(f.uni.checked ? 120 : 20);
 });
 $("#ble-trust").onclick = async (e) => {
   const sha = ble.cert?.sha;
@@ -438,7 +453,7 @@ $("#ble-trust").onclick = async (e) => {
       if (ble.info.why !== "cert") {
         bleMsg("信頼しました。つながるのを待っています…");
         ble.trusting = false;
-        return await waitOnline(45);
+        return await waitOnline(120);
       }
     }
     if (ble.mod) bleMsg("時間切れです。もう一度「信頼する」を押してください");
@@ -449,6 +464,7 @@ $("#ble-trust").onclick = async (e) => {
 onSubmit("#ble-name", (f) => bleDo({ c: "name", name: f.name.value.trim() }, "名前を変えました"));
 onSubmit("#ble-role", (f) => bleDo({ c: "role", role: f.role.value }, "種類を変えました。本体が起動し直します"));
 onSubmit("#ble-host", (f) => bleDo({ c: "server", host: f.host.value.trim(), key: state.setup?.key ?? "" }, "サーバーの住所を変えました"));
+$("#ble-quiet").onchange = (e) => bleDo({ c: "quiet", v: e.target.checked }, e.target.checked ? "音を鳴らさないようにしました" : "音を鳴らすようにしました");
 $("#ble-bright").onchange = (e) => bleDo({ c: "bright", v: Number(e.target.value) }, "明るさを変えました");
 $("#ble-identify").onclick = () => bleDo({ c: "identify" }, "光っているのが、つないでいるモジュールです");
 $("#ble-leave").onclick = () => ble.mod?.close();

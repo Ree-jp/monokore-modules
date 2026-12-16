@@ -125,3 +125,25 @@ test("本体の値だけ届きつづけても、止まったセンサーの値�
     ui.close();
   }
 }, 15000);
+
+test("CSVは日付と時刻が別の列で、間隔をえらべて、何もない行は出さない", async () => {
+  const n = await node("csv", "env");
+  const timer = setInterval(() => n.send({ t: "data", v: { temp: 21.5, acc: 1.25 } }), 200);
+  try {
+    await sleep(3500);
+    const get = async (q: string) => (await (await fetch(`http://localhost:${PORT}/api/csv${q}`)).text()).split("\r\n").map((l) => l.split(","));
+    const rows = await get("?every=1"), head = rows[0];
+    expect(head.slice(0, 2).join()).toContain('"日付","時刻"');
+    const temp = head.indexOf('"csv おんど"'), last = rows.at(-1)!;
+    expect(last[0]).toMatch(/^\d{4}\/\d{1,2}\/\d{1,2}$/);
+    expect(last[1]).toMatch(/^\d{1,2}:\d\d:\d\d$/);
+    expect(last[temp]).toBe("21.5");
+    expect(rows.slice(1).every((r) => r.slice(2).some((v) => v !== ""))).toBe(true);
+    const minute = await get("?every=60");
+    expect(minute.length).toBeLessThan(rows.length);
+    expect(minute.at(-1)![1]).toMatch(/:00$/);
+  } finally {
+    clearInterval(timer);
+    n.close();
+  }
+}, 15000);

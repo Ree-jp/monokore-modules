@@ -30,6 +30,18 @@ const KeyInfo* keyInfo(const char* key) {
   return nullptr;
 }
 
+int pickNetwork(const NetState* s, size_t n, uint32_t now) {
+  bool anyVisible = false;
+  for (size_t i = 0; i < n; ++i) anyVisible |= s[i].visible;
+  int best = -1;
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i].visible != anyVisible || (int32_t)(now - s[i].notBefore) < 0) continue;
+    if (best < 0 || s[i].fails < s[best].fails || (s[i].fails == s[best].fails && s[i].rssi > s[best].rssi))
+      best = (int)i;
+  }
+  return best;
+}
+
 // 小数点を除いた文字数
 static size_t cells(const char* s) {
   size_t n = 0;

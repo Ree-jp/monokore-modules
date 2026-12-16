@@ -10,7 +10,9 @@ void sendValues();             // センサーの値を送る
 void sendBoard();              // マイコン本体の値を送る
 void sendEvent(const char* name);  // ボタンなどのできごとを送る
 void sendHello();              // 自分の情報を送り直す(名前や役割が変わったとき)
-void reconnectWifi();
+// Wi-Fiを覚える(同じ名前なら入れかえる)。now なら今すぐつなぐ。失敗したら理由
+String remember(const WifiNet& n, bool now);
+String forget(const String& ssid);
 void reconnectServer();
 String trust(const String& sha, From from);  // 大学のWi-Fiの証明書を信頼する。失敗したら理由
 bool confirmTrust();           // 本体のボタンが押された。信頼の確認待ちだったら true

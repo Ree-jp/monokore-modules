@@ -44,5 +44,22 @@ int main() {
   assert(mk::shtCrc(beef, 2) == 0x92);
 
   assert(!strcmp(mk::keyInfo("temp")->label, "おんど") && !mk::keyInfo("nope"));
+  {
+    mk::NetState s[3];
+    assert(mk::pickNetwork(s, 0, 5) == -1);
+    assert(mk::pickNetwork(s, 3, 5) == 0);  // 何も見えない: 順番に
+    s[0].fails = 1;
+    assert(mk::pickNetwork(s, 3, 5) == 1);
+    s[1].visible = s[2].visible = true, s[1].rssi = -80, s[2].rssi = -50;
+    assert(mk::pickNetwork(s, 3, 5) == 2);  // 電波の強いほう
+    s[2].fails = 1;
+    assert(mk::pickNetwork(s, 3, 5) == 1);  // 失敗したら別のほう
+    s[1].notBefore = 100;
+    assert(mk::pickNetwork(s, 3, 5) == 2 && mk::pickNetwork(s, 3, 100) == 1);
+    s[2].notBefore = 100;
+    assert(mk::pickNetwork(s, 3, 5) == -1);  // 見えているものは待ち時間。見えないものは試さない
+    s[1].notBefore = s[2].notBefore = 3;     // ミリ秒が一周しても動く
+    assert(mk::pickNetwork(s, 3, 0xFFFFFFF0u) == -1 && mk::pickNetwork(s, 3, 4) == 1);
+  }
   puts("core: OK");
 }

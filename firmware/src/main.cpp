@@ -23,37 +23,76 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // httpsの接続処理には標準の8KB�
 static uint32_t restartAt = 0;
 
 // ---- 設定の保存 -------------------------------------------------------
+static String netKey(size_t i) { return "net" + String(i); }
+
 void Config::load() {
   Preferences p;
   p.begin("monokore", false);
   name = p.getString("name", boardName + "-" + deviceId.substring(deviceId.length() - 4));
-  ssid = p.getString("ssid", "");
-  pass = p.getString("pass", "");
-  user = p.getString("user", "");
-  anon = p.getString("anon", "");
-  eap = p.getString("eap", "peap");
-  cert = p.getString("cert", "");
+  nets.clear();
+  for (size_t i = 0; i < MAX_NETWORKS; ++i) {
+    JsonDocument d;
+    if (!p.isKey(netKey(i).c_str()) || deserializeJson(d, p.getString(netKey(i).c_str(), ""))) break;
+    WifiNet n;
+    n.ssid = d["ssid"] | "", n.pass = d["pass"] | "", n.user = d["user"] | "";
+    n.anon = d["anon"] | "", n.eap = d["eap"] | "peap";
+    for (JsonVariantConst c : d["certs"].as<JsonArrayConst>()) n.certs.push_back(c.as<const char*>());
+    nets.push_back(n);
+  }
+  const bool old = p.isKey("ssid");  // 1.1.0 までは1つだけ、ばらばらに保存していた
+  if (old && nets.empty() && p.getString("ssid", "").length()) {
+    WifiNet n;
+    n.ssid = p.getString("ssid", ""), n.pass = p.getString("pass", ""), n.user = p.getString("user", "");
+    n.anon = p.getString("anon", ""), n.eap = p.getString("eap", "peap");
+    if (p.getString("cert", "").length()) n.certs.push_back(p.getString("cert", ""));
+    nets.push_back(n);
+  }
   host = p.getString("host", "");
   key = p.getString("key", "");
   role = p.getString("role", "auto");
   bright = p.getUChar("bright", 50);
+  quiet = p.getBool("quiet", false);
   p.end();
+  if (old && saveNets()) {
+    p.begin("monokore", false);
+    for (const char* k : {"ssid", "pass", "user", "anon", "eap", "cert"}) p.remove(k);
+    p.end();
+  }
+}
+
+bool Config::saveNets() const {
+  Preferences p;
+  p.begin("monokore", false);
+  bool ok = true;
+  for (size_t i = 0; i < MAX_NETWORKS; ++i) {
+    if (i >= nets.size()) {
+      if (p.isKey(netKey(i).c_str())) p.remove(netKey(i).c_str());
+      continue;
+    }
+    const WifiNet& n = nets[i];
+    JsonDocument   d;
+    d["ssid"] = n.ssid, d["pass"] = n.pass;
+    if (n.uni()) {
+      d["user"] = n.user, d["anon"] = n.anon, d["eap"] = n.eap;
+      for (const String& c : n.certs) d["certs"].add(c);
+    }
+    String out;
+    serializeJson(d, out);
+    ok &= p.putString(netKey(i).c_str(), out) == out.length();
+  }
+  p.end();
+  return ok;
 }
 
 void Config::save() const {
   Preferences p;
   p.begin("monokore", false);
   p.putString("name", name);
-  p.putString("ssid", ssid);
-  p.putString("pass", pass);
-  p.putString("user", user);
-  p.putString("anon", anon);
-  p.putString("eap", eap);
-  p.putString("cert", cert);
   p.putString("host", host);
   p.putString("key", key);
   p.putString("role", role);
   p.putUChar("bright", bright);
+  p.putBool("quiet", quiet);
   p.end();
 }
 
@@ -93,6 +132,11 @@ String handleCommand(const String& json, link_::From from) {
     config.save();
     outputs::applyBrightness();
     link_::sendHello();
+  } else if (c == "quiet") {
+    config.quiet = d["v"] | false;
+    config.save();
+    if (config.quiet) M5.Speaker.stop();
+    link_::sendHello();
   } else if (c == "name") {
     String n = d["name"] | "";
     n.trim();
@@ -110,21 +154,21 @@ String handleCommand(const String& json, link_::From from) {
   } else if (c == "trust") {
     if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
     return link_::trust(d["sha"] | "", from);
+  } else if (c == "forget") {
+    if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
+    return link_::forget(d["ssid"] | "");
   } else if (c == "wifi" || c == "server") {
     // つながらなくなると困る設定なので、手元(Bluetooth/USB)からだけ変えられる
     if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
     if (c == "wifi") {
-      const String ssid = d["ssid"] | "";
-      if (ssid.isEmpty() || ssid.length() > 32) return "Wi-Fiの名前を入れてください";
-      const String user = d["user"] | "", anon = d["anon"] | "", pass = d["pass"] | "";
-      if (user.length() > 64 || anon.length() > 64 || pass.length() > 64) return "IDとパスワードは64文字までです";
-      if (user.length() && pass.isEmpty()) return "パスワードを入れてください";
-      config.ssid = ssid;
-      config.pass = pass;
-      config.user = user;
-      config.anon = anon;
-      config.eap = strcmp(d["eap"] | "", "ttls") == 0 ? "ttls" : "peap";
-      config.cert = "";  // 新しい設定では、証明書をもう一度人に確かめてもらう
+      WifiNet n;
+      n.ssid = d["ssid"] | "", n.pass = d["pass"] | "", n.user = d["user"] | "", n.anon = d["anon"] | "";
+      n.eap = strcmp(d["eap"] | "", "ttls") == 0 ? "ttls" : "peap";
+      if (n.ssid.isEmpty() || n.ssid.length() > 32) return "Wi-Fiの名前を入れてください";
+      if (n.user.length() > 64 || n.anon.length() > 64 || n.pass.length() > 64) return "IDとパスワードは64文字までです";
+      if (n.uni() && n.pass.isEmpty()) return "パスワードを入れてください";
+      const String err = link_::remember(n, !(d["later"] | false));
+      if (err.length()) return err;
     }
     if (c == "server" || d["host"].is<const char*>()) {
       config.host = d["host"] | "";
@@ -133,7 +177,6 @@ String handleCommand(const String& json, link_::From from) {
     }
     config.save();
     link_::reconnectServer();
-    if (c == "wifi") link_::reconnectWifi();
   } else {
     return "知らない命令です: " + c;
   }

@@ -20,6 +20,18 @@ const KeyInfo* keyInfo(const char* key);  // 知らないキーなら nullptr
 // 入りきらないときは小数を減らし、それでもだめなら " Hi " / " Lo "。NANは "----"
 void segText(float v, uint8_t dec, char unit, char* out, size_t outSize);
 
+// 覚えているWi-Fiの、いまの様子
+struct NetState {
+  bool     visible = false;  // さっきの検索で見えた
+  int8_t   rssi = -127;
+  uint8_t  fails = 0;        // 続けてつながらなかった回数
+  uint8_t  rejected = 0;     // IDやパスワードを続けて断られた回数
+  uint32_t notBefore = 0;    // この時刻までは試さない(ミリ秒)
+};
+// 次に試すWi-Fiの番号。見えているもののうち、失敗が少なく電波が強い順。
+// 1つも見えていなければ、名前を隠しているWi-Fiかもしれないので順番に試す。なければ -1
+int pickNetwork(const NetState* s, size_t n, uint32_t now);
+
 // lo〜hi のどこにいるかを 0〜1 で返す(範囲外は端に丸める)。値がNANならNAN
 float position(float v, float lo, float hi);
 

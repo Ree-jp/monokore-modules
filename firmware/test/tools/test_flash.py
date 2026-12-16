@@ -76,8 +76,8 @@ class FakePort:
         command = __import__("json").loads(data)
         FakePort.log.append((self.path, command["c"], command.get("name")))
         self.lines.append("ok")
-        if command["c"] == "wifi":
-            self.lines += ["wifi: dropped (reason 7)", 'cert: {"sha":"aa","name":"radius","issuer":"CA","until":"2027-01-01"}']
+        if command["c"] == "server":
+            self.lines += ["wifi: trying eduroam", "wifi: dropped (reason 7)", 'cert: {"ssid":"eduroam","sha":"aa","name":"radius","issuer":"CA","until":"2027-01-01"}']
         if command["c"] == "trust":
             self.lines += ["wifi: 10.0.0.2", "connected (free heap 1)"]
 
@@ -86,13 +86,13 @@ with (
     mock.patch.object(wifi.serial, "Serial", FakePort),
     mock.patch.object(wifi.time, "sleep", lambda _: None),
     mock.patch.object(wifi.getpass, "getpass", lambda _: "x"),
-    # Wi-Fi名, ID, 方式, 匿名ID, URL, 1台目の名前, 信頼, 2台目の名前(証明書は同じなのできかれない)
-    mock.patch("builtins.input", mock.Mock(side_effect=["eduroam", "me@x", "", "", "https://x", "なか", "y", ""])),
+    # Wi-Fi名, ID, 方式, 匿名ID, ほかも?, 2つ目の名前, ID, ほかも?, URL, 1台目の名前, 信頼, 2台目の名前(同じ証明書はきかない)
+    mock.patch("builtins.input", mock.Mock(side_effect=["eduroam", "me@x", "", "", "y", "home", "", "", "https://x", "なか", "y", ""])),
     contextlib.redirect_stdout(io.StringIO()),
 ):
     assert wifi.setup([("p1", "A"), ("p2", "B")])
 assert FakePort.log == [
-    ("p1", "identify", None), ("p1", "name", "なか"), ("p1", "wifi", None), ("p1", "trust", None),
-    ("p2", "identify", None), ("p2", "wifi", None), ("p2", "trust", None),
+    ("p1", "identify", None), ("p1", "name", "なか"), ("p1", "wifi", None), ("p1", "wifi", None), ("p1", "server", None), ("p1", "trust", None),
+    ("p2", "identify", None), ("p2", "wifi", None), ("p2", "wifi", None), ("p2", "server", None), ("p2", "trust", None),
 ]
 print("flash tools: OK")

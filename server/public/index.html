@@ -26,7 +26,8 @@
   <section aria-labelledby="h-nodes">
     <div class="head">
       <h2 id="h-nodes">モジュール</h2>
-      <a href="/api/csv" download>記録をCSVで保存</a>
+      <span class="csv"><select id="csv-every" aria-label="記録の間隔"><option value="1">1秒ごと</option><option value="10">10秒ごと</option><option value="60">1分ごと</option></select>
+      <a id="csv" href="/api/csv" download>記録をCSVで保存</a></span>
     </div>
     <div id="nodes"></div>
   </section>
@@ -67,6 +68,7 @@
     <h2 id="node-title">モジュールの設定</h2>
     <label>名前 <input name="name" maxlength="16" required autocomplete="off"></label>
     <label>明るさ <input name="bright" type="range" min="0" max="100" step="5"></label>
+    <label class="check"><input name="quiet" type="checkbox"> 音を鳴らさない（光だけで知らせる）</label>
     <label>センサーの種類
       <select name="role">
         <option value="auto">自動で見つける</option>
@@ -92,8 +94,13 @@
   <div id="ble-panel" hidden>
     <p id="ble-info"></p>
     <p id="ble-values" class="readout"></p>
+    <section id="ble-nets" aria-labelledby="ble-nets-title">
+      <h3 id="ble-nets-title">覚えているWi-Fi</h3>
+      <ul></ul>
+      <p class="hint">8個まで。見えているものの中から、自動でえらんでつなぎます。</p>
+    </section>
     <form id="ble-wifi">
-      <h3>Wi-Fi</h3>
+      <h3>Wi-Fiを足す・変える</h3>
       <label>Wi-Fiの名前（2.4GHz） <input name="ssid" maxlength="32" required autocomplete="off" autocapitalize="off"></label>
       <label class="check"><input name="uni" type="checkbox"> 大学のWi-Fi（eduroamなど、ユーザーIDがいるもの）</label>
       <div id="ble-uni" hidden>
@@ -105,11 +112,11 @@
         <label>認証方式（大学の案内にあわせる） <select name="eap"><option value="peap">PEAP / MSCHAPv2</option><option value="ttls">TTLS / PAP</option></select></label>
         <label>匿名ID（指定があるときだけ） <input name="anon" maxlength="64" autocomplete="off" autocapitalize="off"></label>
       </details>
-      <button class="ink">Wi-Fiを送る</button>
+      <button class="ink">覚えさせてつなぐ</button>
     </form>
     <section id="ble-cert" hidden aria-labelledby="ble-cert-title">
       <h3 id="ble-cert-title">この証明書を信頼しますか？</h3>
-      <dl><dt>サーバー</dt><dd data-f="name"></dd><dt>発行元</dt><dd data-f="issuer"></dd><dt>期限</dt><dd data-f="until"></dd><dt>SHA-256</dt><dd data-f="sha"></dd></dl>
+      <dl><dt>Wi-Fi</dt><dd data-f="ssid"></dd><dt>サーバー</dt><dd data-f="name"></dd><dt>発行元</dt><dd data-f="issuer"></dd><dt>期限</dt><dd data-f="until"></dd><dt>SHA-256</dt><dd data-f="sha"></dd></dl>
       <p>大学の案内にあるサーバー名か、スマホのeduroamで出る証明書と同じなら本物です。ちがうときは信頼しないでください。パスワードはまだ送っていません。</p>
       <button id="ble-trust" class="ink wide">信頼する</button>
     </section>
@@ -128,6 +135,7 @@
         <label>サーバーの住所（空なら自動） <input name="host" placeholder="https://… または 192.168.1.5:8787" autocomplete="off" autocapitalize="off"></label>
         <button>サーバーを決める</button>
       </form>
+      <label class="check" id="ble-quiet-row"><input id="ble-quiet" type="checkbox"> 音を鳴らさない</label>
       <label>明るさ <input id="ble-bright" type="range" min="0" max="100" step="5"></label>
     </details>
     <div class="buttons"><button id="ble-identify">光らせる</button><button id="ble-leave">切断する</button></div>

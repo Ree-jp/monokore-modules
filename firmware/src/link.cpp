@@ -5,6 +5,8 @@
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_wifi.h>
+#include <mkcore.h>
 
 #include "eap.h"
 #include "outputs.h"
@@ -17,6 +19,7 @@ static constexpr const char* SERVICE = "6d6f6e6f-6b6f-7265-8000-000000000001";
 static constexpr const char* CH_INFO = "6d6f6e6f-6b6f-7265-8000-000000000002";  // 読む: 本体の情報
 static constexpr const char* CH_DATA = "6d6f6e6f-6b6f-7265-8000-000000000003";  // 通知: 値・エラー
 static constexpr const char* CH_CMD = "6d6f6e6f-6b6f-7265-8000-000000000004";   // 書く: 命令
+static constexpr const char* CH_NETS = "6d6f6e6f-6b6f-7265-8000-000000000006";  // 読む: 覚えているWi-Fi
 static constexpr const char* CH_CERT = "6d6f6e6f-6b6f-7265-8000-000000000005";  // 読む: 信頼を待つ証明書
 
 static WebSocketsClient     ws;
@@ -26,19 +29,31 @@ static volatile bool        bleUp = false;
 static String               serverHost, authHeader;
 static uint16_t             serverPort = 0;
 static QueueHandle_t        inbox;  // Bluetoothの命令をループ側へわたす
-static NimBLECharacteristic *chInfo, *chData, *chCert;
+static NimBLECharacteristic *chInfo, *chData, *chCert, *chNets;
 
-// 大学のWi-Fi
-static eap::Cert        pending;           // 信頼してよいか、人の返事を待っている証明書
-static uint32_t         trustUntil = 0;    // この時刻までに本体のボタンを押すと信頼する(0=待っていない)
-static uint32_t         nextTry = 0;       // 次につなぎ直す時刻
-static bool             proven = false;    // 今の設定で一度はつながった
-static uint8_t          dropped = 0;       // 理由がはっきりしないまま切れた回数
-static uint8_t          rejected = 0;      // IDやパスワードを続けて断られた回数
-static volatile uint8_t dropReason = 0;    // Wi-Fiが切れた理由(Wi-Fi側のタスクが書く)
-// つなぎ始めの1回は、正しい設定でも切れることがあるので数えるだけにする
-static bool loginFailed() { return rejected >= 2 || dropped >= 3; }
-static bool isUni() { return config.user.length() > 0; }
+// Wi-Fi。番号は config.nets と states で共通
+static std::vector<mk::NetState> states;
+static int               current = -1;     // つないでいる・つなごうとしている番号
+static int               loaded = -1;      // 設定がWi-Fiの部品に入っている番号(同じなら入れ直さない)
+static int               forced = -1;      // 人に言われたので、検索せずにすぐつなぐ番号
+static bool              trying = false;   // つなぎ始めて、結果を待っている
+static bool              scanning = false;
+static uint32_t          since = 0;        // trying / scanning を始めた時刻
+static uint32_t          resumeAt = 0;     // 次に動く時刻
+static volatile uint8_t  dropReason = 0;   // Wi-Fiが切れた理由(Wi-Fi側のタスクが書く)
+
+static eap::Cert         pending;          // 信頼してよいか、人の返事を待っている証明書
+static String            pendingSsid;      // どのWi-Fiの証明書か
+static uint32_t          trustUntil = 0;   // この時刻までに本体のボタンを押すと信頼する(0=待っていない)
+
+static const WifiNet* currentNet() { return current >= 0 ? &config.nets[current] : nullptr; }
+// たまたま1回断られることもあるので、2回続いたら失敗とみなす
+static bool loginFailed() { return current >= 0 && states[current].rejected >= 2; }
+static int findNet(const String& ssid) {
+  for (size_t i = 0; i < config.nets.size(); ++i)
+    if (config.nets[i].ssid == ssid) return (int)i;
+  return -1;
+}
 
 // ---- 送る内容 ---------------------------------------------------------
 static String infoJson(bool forPhone) {
@@ -51,16 +66,30 @@ static String infoJson(bool forPhone) {
   d["want"] = config.role;
   d["outs"] = outputs::list();
   d["bright"] = config.bright;
+  d["quiet"] = config.quiet;
   d["fw"] = FW_VERSION;
   if (*sensors::problem()) d["problem"] = sensors::problem();
   if (forPhone) {  // パスワードはどこにも返さない
-    d["ssid"] = config.ssid;
+    d["ssid"] = currentNet() ? currentNet()->ssid : "";
     d["wifi"] = wifiUp();
     d["server"] = wsUp;
     d["host"] = config.host;
-    if (isUni()) d["uni"] = true;
     if (pending.sha.length()) d["why"] = "cert";
-    else if (loginFailed()) d["why"] = "auth";
+    else if (!wifiUp() && loginFailed()) d["why"] = "auth";
+  }
+  String s;
+  serializeJson(d, s);
+  return s;
+}
+
+static String netsJson() {  // [名前, 大学用か, 信頼した証明書の数] の並び
+  JsonDocument d;
+  d.to<JsonArray>();
+  for (const WifiNet& n : config.nets) {
+    JsonArray a = d.add<JsonArray>();
+    a.add(n.ssid);
+    a.add(n.uni() ? 1 : 0);
+    a.add(n.certs.size());
   }
   String s;
   serializeJson(d, s);
@@ -68,7 +97,9 @@ static String infoJson(bool forPhone) {
 }
 
 static void refreshInfo() {
-  if (chInfo) chInfo->setValue(infoJson(true));
+  if (!chInfo) return;
+  chInfo->setValue(infoJson(true));
+  chNets->setValue(netsJson());
 }
 
 void sendHello() {
@@ -114,6 +145,7 @@ bool phoneUp() { return bleUp; }
 static String certJson() {
   JsonDocument d;
   if (pending.sha.length()) {
+    d["ssid"] = pendingSsid;
     d["sha"] = pending.sha;
     d["name"] = pending.name;
     d["issuer"] = pending.issuer;
@@ -124,33 +156,72 @@ static String certJson() {
   return s;
 }
 
-static void setPending(const eap::Cert& c) {
+static void setPending(const eap::Cert& c, const String& ssid) {
   pending = c;
+  pendingSsid = ssid;
   trustUntil = 0;
   if (chCert) chCert->setValue(certJson());
 }
 
-void reconnectWifi() {
+// いまの接続や検索をやめて、少しあとに i 番へつなぐ(-1 なら選び直す)
+static void switchTo(int i) {
   WiFi.disconnect();
-  setPending({});
-  rejected = dropped = 0;
-  proven = false;
-  dropReason = 0;
-  nextTry = millis() + 20000;
-  WiFi.setAutoReconnect(!isUni());  // 大学のWi-Fiは tickUni() が間をあけてつなぎ直す
-  if (config.ssid.isEmpty()) return;
-  if (isUni()) {
-    eap::connect();
-  } else {
-    eap::off();
-    WiFi.begin(config.ssid.c_str(), config.pass.c_str());
+  if (scanning) {
+    esp_wifi_scan_stop();
+    WiFi.scanDelete();
   }
+  trying = scanning = false;
+  forced = i;
+  loaded = -1;
+  resumeAt = millis() + 500;  // 切れるのを待たないと、新しい設定が入らない
+}
+
+String remember(const WifiNet& n, bool now) {
+  int i = findNet(n.ssid);
+  if (i < 0) {
+    if (config.nets.size() >= MAX_NETWORKS) return "覚えられるWi-Fiは8個までです。使わないものを消してください";
+    config.nets.push_back(n);
+    states.emplace_back();
+    i = (int)config.nets.size() - 1;
+  } else {
+    WifiNet& old = config.nets[i];
+    const auto certs = old.user == n.user ? old.certs : std::vector<String>();  // 同じ人なら信頼はそのまま
+    old = n;
+    old.certs = certs;
+    states[i] = {};
+    if (loaded == i) loaded = -1;
+  }
+  if (pendingSsid == n.ssid) setPending({}, "");
+  if (!config.saveNets()) return "本体に保存できませんでした";
+  if (now) switchTo(i);
+  return "";
+}
+
+String forget(const String& ssid) {
+  const int i = findNet(ssid);
+  if (i < 0) return "そのWi-Fiは覚えていません";
+  config.nets.erase(config.nets.begin() + i);
+  states.erase(states.begin() + i);
+  if (pendingSsid == ssid) setPending({}, "");
+  const bool inUse = current == i;
+  if (current >= i) current = inUse ? -1 : current - 1;
+  if (inUse) switchTo(-1);
+  loaded = forced = -1;  // 番号がずれたので忘れる
+  return config.saveNets() ? "" : "本体に保存できませんでした";
 }
 
 static void acceptPending() {
-  config.cert = pending.sha;
-  config.save();
-  reconnectWifi();
+  const int i = findNet(pendingSsid);
+  if (i >= 0) {
+    auto& certs = config.nets[i].certs;
+    if (certs.size() >= MAX_CERTS) certs.erase(certs.begin());  // いっぱいなら一番古いものを忘れる
+    certs.push_back(pending.sha);
+    config.saveNets();
+    states[i] = {};
+    if (loaded == i) loaded = -1;
+    if (!wifiUp()) switchTo(i);
+  }
+  setPending({}, "");
   refreshInfo();
 }
 
@@ -175,40 +246,113 @@ bool confirmTrust() {
   return true;
 }
 
-static void tickUni() {
+static void startTry(int i, uint32_t now) {
+  const WifiNet& n = config.nets[i];
+  Serial.printf("wifi: trying %s\n", n.ssid.c_str());
+  const bool same = loaded == i;
+  current = loaded = i;
+  trying = true;
+  since = now;
+  dropReason = 0;
+  if (same) {
+    esp_wifi_connect();  // 設定は入ったままなので、つなぐだけでよい
+  } else if (n.uni()) {
+    eap::connect(n);
+  } else {
+    eap::off();
+    WiFi.begin(n.ssid.c_str(), n.pass.c_str());
+  }
+  refreshInfo();
+}
+
+// つなぐ係。大学のWi-Fiはログインの返事に20秒以上かかることがあるので、
+// 結果(つながった/切れた)が出るまでは途中で切らずに待つ。
+static void tickWifi() {
+  const uint32_t now = millis();
+  const uint8_t  reason = dropReason;
+  dropReason = 0;
+
   eap::Cert c;
-  if (eap::takeUnknown(c) && c.sha != pending.sha) {
-    setPending(c);
+  if (currentNet() && currentNet()->uni() && eap::takeUnknown(c) && c.sha != pending.sha) {
+    setPending(c, currentNet()->ssid);
     Serial.println("cert: " + certJson());
     refreshInfo();
   }
-  if (wifiUp()) {
-    if (pending.sha.length() || rejected || dropped) {
-      setPending({});
-      rejected = dropped = 0;
+
+  if (wifiUp() && current >= 0 && forced < 0) {
+    if (pending.sha.length() && pendingSsid == currentNet()->ssid) {
+      setPending({}, "");
       refreshInfo();
     }
-    proven = true;
-    dropReason = 0;
-    nextTry = millis() + 5000;
+    states[current].fails = states[current].rejected = 0;
+    trying = false;
+    resumeAt = now + 1000;
     return;
   }
-  if (const uint8_t r = dropReason) {
-    dropReason = 0;
-    const bool refused = r == WIFI_REASON_802_1X_AUTH_FAILED || r == WIFI_REASON_AUTH_FAIL;
-    const bool absent = r == WIFI_REASON_NO_AP_FOUND || r == WIFI_REASON_BEACON_TIMEOUT || r == WIFI_REASON_ASSOC_LEAVE;
-    // 断り方はアクセスポイントしだいなので、まだ一度もつながっていないうちは広めに「断られた」とみなす
-    if (pending.sha.isEmpty() && (refused || (!proven && !absent))) {
-      uint8_t& n = refused ? rejected : dropped;
-      if (n < 255) ++n;
-      if (loginFailed()) Serial.println("wifi: rejected");
-      refreshInfo();
+
+  if (trying) {
+    mk::NetState& st = states[current];
+    const bool    uni = config.nets[current].uni();
+    // Arduinoは起動後いちばん最初の失敗だけ、自分ですぐにつなぎ直す。じゃまをしないで待つ
+    static bool firstDrop = true;
+    if (reason && reason != WIFI_REASON_ASSOC_LEAVE && firstDrop) {
+      firstDrop = false;
+      since = now;
+      return;
     }
+    const bool dropped = reason && reason != WIFI_REASON_ASSOC_LEAVE;  // ASSOC_LEAVE は自分で切ったとき
+    if (!dropped && now - since < (uni ? 90000 : 30000)) return;
+    trying = false;
+    if (st.fails < 255) ++st.fails;
+    const bool waiting = pending.sha.length() && pendingSsid == config.nets[current].ssid;
+    if (!dropped) {
+      Serial.println("wifi: no answer");
+      WiFi.disconnect();
+    } else if (uni && !waiting && (reason == WIFI_REASON_802_1X_AUTH_FAILED || reason == WIFI_REASON_AUTH_FAIL)) {
+      if (st.rejected < 255) ++st.rejected;
+      if (loginFailed()) Serial.println("wifi: rejected " + config.nets[current].ssid);
+    }
+    // まちがったパスワードをくり返し送ると、大学のIDがロックされることがある
+    st.notBefore = now + (waiting ? 60000 : st.rejected >= 2 ? 600000 : st.fails > 10 ? 30000 : 3000);
+    resumeAt = now + 1000;
+    refreshInfo();
+    return;
   }
-  if ((int32_t)(millis() - nextTry) < 0) return;
-  // まちがったパスワードをくり返し送ると、大学のIDがロックされることがある
-  nextTry = millis() + (pending.sha.length() ? 60000 : rejected >= 2 ? 600000 : loginFailed() ? 300000 : 20000);
-  eap::connect();
+
+  if ((int32_t)(now - resumeAt) < 0 || config.nets.empty()) return;
+  if (forced >= 0) {
+    const int i = forced;
+    forced = -1;
+    startTry(i, now);
+    return;
+  }
+  if (!scanning) {
+    bool ready = false;
+    for (const auto& st : states) ready |= (int32_t)(now - st.notBefore) >= 0;
+    if (!ready) return;
+    if (states.size() == 1) {  // 1つだけなら検索しなくてよい
+      startTry(0, now);
+      return;
+    }
+    scanning = WiFi.scanNetworks(true) != WIFI_SCAN_FAILED;
+    since = now;
+    if (!scanning) resumeAt = now + 2000;
+    return;
+  }
+  const int found = WiFi.scanComplete();
+  if (found == WIFI_SCAN_RUNNING && now - since < 15000) return;
+  scanning = false;
+  for (auto& st : states) st.visible = false, st.rssi = -127;
+  for (int k = 0; k < found; ++k) {
+    const int i = findNet(WiFi.SSID(k));
+    if (i < 0) continue;
+    states[i].visible = true;
+    states[i].rssi = max((int)states[i].rssi, (int)WiFi.RSSI(k));
+  }
+  WiFi.scanDelete();
+  const int i = mk::pickNetwork(states.data(), states.size(), now);
+  if (i >= 0) startTry(i, now);
+  else resumeAt = now + 5000;
 }
 
 // ESP32に入っている認証局の一覧。httpsのサーバーが本物かを確かめるのに使う
@@ -305,6 +449,8 @@ static void beginBle() {
   chData = svc->createCharacteristic(CH_DATA, NIMBLE_PROPERTY::NOTIFY, 512);
   chCert = svc->createCharacteristic(CH_CERT, NIMBLE_PROPERTY::READ, 512);
   chCert->setValue("{}");
+  // 覚えているWi-Fiの名前から行動が分かってしまうので、これも暗号化した接続だけ
+  chNets = svc->createCharacteristic(CH_NETS, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC, 512);
   // パスワードが通るので、命令は暗号化した接続からだけ受けつける
   svc->createCharacteristic(CH_CMD, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC, 512)
       ->setCallbacks(new CommandEvents);
@@ -319,6 +465,7 @@ static void beginBle() {
 
 // ---- まとめ -----------------------------------------------------------
 void begin() {
+  states.resize(config.nets.size());
   beginBle();
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(deviceId.c_str());
@@ -327,7 +474,7 @@ void begin() {
     Serial.printf("wifi: dropped (reason %u)\n", info.wifi_sta_disconnected.reason);
   },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-  reconnectWifi();
+  WiFi.setAutoReconnect(false);  // つなぎ直しは tickWifi() がする
   ws.onEvent(onWs);
   ws.setReconnectInterval(2000);
   ws.enableHeartbeat(10000, 3000, 2);
@@ -348,7 +495,7 @@ void tick() {
     chData->notify(s);
   }
 
-  if (isUni() && config.ssid.length()) tickUni();
+  tickWifi();
 
   static bool wasUp = false;
   const bool  up = wifiUp();

@@ -28,7 +28,7 @@ const HISTORY = 3 * 60 * 60; // 1秒ごとに3時間分
 
 type Sock = ServerWebSocket<{ kind: "node" | "ui"; node?: string }>;
 type Node = {
-  id: string; name: string; board: string; role: string; want: string; outs: string[]; bright: number;
+  id: string; name: string; board: string; role: string; want: string; outs: string[]; bright: number; quiet: boolean;
   problem: string; values: Record<string, number | null>; at: Record<string, number>; sock: Sock | null;
   sent: string; sentAt: number;
 };
@@ -98,7 +98,7 @@ function fromNode(ws: Sock, m: any) {
     const role = Object.hasOwn(ROLES, m.role) ? m.role : "none";
     nodes.set(id, {
       id, role, name: str(m.name, 48) || id, board: str(m.board, 24), want: str(m.want, 12),
-      outs: str(m.outs, 40).split(",").filter(Boolean), bright: Number(m.bright) || 0, problem: str(m.problem, 200),
+      outs: str(m.outs, 40).split(",").filter(Boolean), bright: Number(m.bright) || 0, quiet: m.quiet === true, problem: str(m.problem, 200),
       values: old?.role === role ? old.values : {}, at: old?.role === role ? old.at : {}, sock: ws, sent: "", sentAt: 0,
     });
     if (!old?.sock) console.log(`接続: ${str(m.name, 48)} (${id}, ${(ROLES as any)[role].label})`);
@@ -124,7 +124,7 @@ function fromNode(ws: Sock, m: any) {
 }
 
 // ---- 画面から ---------------------------------------------------------
-const NODE_COMMANDS = ["identify", "zero", "bright", "name", "role"];
+const NODE_COMMANDS = ["identify", "zero", "bright", "quiet", "name", "role"];
 
 function fromUi(m: any) {
   const link = () => {
@@ -228,8 +228,13 @@ function recent() {
   return { t: pick(times), series: Object.fromEntries([...history].map(([id, h]) => [id, pick(h)])) };
 }
 
-function csv() {
+/** every 秒ごとに1行。間の値は平均、一瞬のできごと(ゆれ・音・人など)は最大をとる。何もない行は出さない */
+function csv(every: number) {
   const cell = (s: string) => `"${s.replaceAll('"', '""')}"`;
+  const keyOf = (id: string) => {
+    const [owner, key] = id.split("/");
+    return owner === "link" ? links.find((l) => l.id === key)?.a.key : key;
+  };
   const name = (id: string) => {
     const [owner, key] = id.split("/");
     if (owner !== "link") return `${nodes.get(owner)?.name ?? owner} ${(KEYS as any)[key].label}`;
@@ -238,10 +243,26 @@ function csv() {
     const nm = (s: Source | null) => (s ? nodes.get(s.node)?.name ?? s.node : "");
     return `${(OPS as any)[l.op].name((KEYS as any)[l.a.key].label)} (${nm(l.a)}${l.b ? ` / ${nm(l.b)}` : ""})`;
   };
-  const cols = [...history.keys()];
-  const rows = [["時刻", ...cols.map(name)].map(cell).join(",")];
-  times.forEach((t, i) => rows.push([cell(new Date(t).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })), ...cols.map((c) => history.get(c)![i] ?? "")].join(",")));
-  return "﻿" + rows.join("\r\n"); // 先頭の印はExcelの文字化け防止
+  const cols = [...history.keys()].map((id) => {
+    const key = keyOf(id);
+    return { id, h: history.get(id)!, peak: key === "acc" || key === "snd" || !!(KEYS as any)[key ?? ""]?.bool };
+  });
+  const rows = [["日付", "時刻", ...cols.map((c) => name(c.id))].map(cell).join(",")];
+  for (let i = 0; i < times.length; ) {
+    const slot = Math.floor(times[i] / 1000 / every);
+    let end = i + 1;
+    while (every > 1 && end < times.length && Math.floor(times[end] / 1000 / every) === slot) end++;
+    const values = cols.map(({ h, peak }) => {
+      const v = h.slice(i, end).filter((x): x is number => x !== null);
+      if (!v.length) return "";
+      return +(peak ? Math.max(...v) : v.reduce((a, b) => a + b, 0) / v.length).toFixed(3);
+    });
+    // 日付と時刻を1つの欄にすると、Excelが「分:秒.0」と表示して細かい刻みに見えてしまう
+    const t = new Date(every > 1 ? slot * every * 1000 : times[i]), tz = { timeZone: "Asia/Tokyo" };
+    if (values.some((v) => v !== "")) rows.push([t.toLocaleDateString("ja-JP", tz), t.toLocaleTimeString("ja-JP", tz), ...values].join(","));
+    i = end;
+  }
+  return "\uFEFF" + rows.join("\r\n"); // 先頭の印はExcelの文字化け防止
 }
 
 // ---- HTTP / WebSocket -------------------------------------------------
@@ -274,7 +295,7 @@ async function handler(req: Request, server: any) {
   }
   if (url.pathname === "/api/history") return Response.json(recent());
   if (url.pathname === "/api/csv")
-    return new Response(csv(), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="monokore.csv"' } });
+    return new Response(csv([1, 10, 60].find((n) => String(n) === url.searchParams.get("every")) ?? 1), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="monokore.csv"' } });
   const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
   if (!FILES.has(file)) return new Response("not found", { status: 404 });
   return new Response(Bun.file(join(PUBLIC, file)), { headers: { "cache-control": "no-cache" } });
