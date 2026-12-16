@@ -333,13 +333,24 @@ function showInfo(i) {
   $("#ble-info").textContent = `${i.name}（${ROLES[i.role]?.label ?? i.role}・${i.board}）　${wifi}　${i.server ? "サーバー接続中" : "サーバー未接続"}${i.problem ? `　${i.problem}` : ""}`;
 }
 
+/** 本体の情報を読み直す。信頼を待つ証明書があれば、それも出す */
+async function refreshBle() {
+  const i = await ble.mod.info();
+  ble.cert = i.why === "cert" ? await ble.mod.cert() : null;
+  showInfo(i);
+  const box = $("#ble-cert"), first = box.hidden && ble.cert?.sha;
+  box.hidden = !ble.cert?.sha;
+  for (const dd of document.querySelectorAll("#ble-cert dd")) dd.textContent = ble.cert?.[dd.dataset.f] || "（なし）";
+  if (first) box.scrollIntoView({ block: "center" });
+}
+
 /** 命令を送って、結果を文で知らせる */
 async function bleDo(cmd, done) {
   try {
     bleMsg("送っています…");
     await ble.mod.send(cmd);
     bleMsg(done);
-    if (ble.mod) showInfo(await ble.mod.info());
+    if (ble.mod) await refreshBle();
     return true;
   } catch (e) {
     bleMsg(e.message);
@@ -361,11 +372,13 @@ $("#ble-connect").onclick = async (e) => {
       $("#ble-find").hidden = false;
       bleMsg("切断しました");
     };
-    const i = await m.info();
-    showInfo(i);
+    await refreshBle();
+    const i = ble.info;
     $("#ble-values").textContent = "";
     // 何台も続けて設定しやすいよう、前に入れたWi-Fiの名前を出しておく(パスワードは保存しない)
     $("#ble-wifi").elements.ssid.value = i.ssid || localStorage.getItem("ssid") || "";
+    wifiForm.uni.checked = !!i.uni;
+    wifiForm.uni.onchange();
     $("#ble-name").elements.name.value = i.name;
     $("#ble-role").elements.role.value = i.want;
     $("#ble-host").elements.host.value = i.host;
@@ -383,16 +396,53 @@ $("#ble-connect").onclick = async (e) => {
 const onSubmit = (id, fn) => ($(id).onsubmit = (e) => { e.preventDefault(); fn(e.target.elements); });
 /** Wi-Fiと一緒に「いま見ているこのサーバー」も本体に教える。家のサーバーなら空=自動でさがす */
 const serverSetting = () => (state.setup?.key ? { host: location.origin, key: state.setup.key } : { host: "", key: "" });
-onSubmit("#ble-wifi", async (f) => {
-  if (!(await bleDo({ c: "wifi", ssid: f.ssid.value, pass: f.pass.value, ...serverSetting() }, "送りました。Wi-Fiにつながるのを待っています…"))) return;
-  localStorage.setItem("ssid", f.ssid.value);
-  for (let i = 0; i < 10 && ble.mod; i++) {
+const wifiForm = $("#ble-wifi").elements;
+wifiForm.uni.onchange = () => {
+  const on = wifiForm.uni.checked;
+  $("#ble-uni").hidden = $("#ble-uni-more").hidden = !on;
+  wifiForm.user.required = wifiForm.pass.required = on;
+  if (on && !wifiForm.ssid.value) wifiForm.ssid.value = "eduroam";
+};
+
+/** サーバーにつながるか、人の操作が必要になるまで見守る */
+async function waitOnline(seconds) {
+  for (const end = Date.now() + seconds * 1000; ble.mod && Date.now() < end;) {
     await new Promise((r) => setTimeout(r, 1500));
-    try { showInfo(await ble.mod.info()); } catch { return; }
+    if (!ble.mod) return;
+    try { await refreshBle(); } catch { return; }
     if (ble.info.server) return bleMsg("サーバーまでつながりました！");
+    if (ble.info.why === "cert" && !ble.trusting) return bleMsg("大学のサーバーの証明書がとどきました。上の内容をたしかめてください");
+    if (ble.info.why === "auth") return bleMsg("ログインできませんでした。ユーザーID・パスワード・認証方式をたしかめてください（まちがいをくり返さないよう、自動でのやり直しは間をあけます）");
   }
   if (ble.mod) bleMsg(ble.info.wifi ? "Wi-Fiにはつながりましたが、サーバーが見つかりません。サーバーが動いているか、同じWi-Fiかを確かめてください" : "Wi-Fiにつながりません。名前とパスワード、2.4GHzかどうかを確かめてください");
+}
+
+onSubmit("#ble-wifi", async (f) => {
+  const uni = f.uni.checked ? { user: f.user.value.trim(), anon: f.anon.value.trim(), eap: f.eap.value } : {};
+  if (!(await bleDo({ c: "wifi", ssid: f.ssid.value, pass: f.pass.value, ...uni, ...serverSetting() }, "送りました。Wi-Fiにつながるのを待っています…"))) return;
+  localStorage.setItem("ssid", f.ssid.value);
+  await waitOnline(f.uni.checked ? 45 : 15);
 });
+$("#ble-trust").onclick = async (e) => {
+  const sha = ble.cert?.sha;
+  e.target.disabled = ble.trusting = true;
+  try {
+    if (!(await bleDo({ c: "trust", sha }, "30秒以内に、本体のボタンを1回押してください（Core2は画面の左下）"))) return;
+    for (const end = Date.now() + 31000; ble.mod && Date.now() < end;) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (!ble.mod) return;
+      try { await refreshBle(); } catch { return; }
+      if (ble.info.why !== "cert") {
+        bleMsg("信頼しました。つながるのを待っています…");
+        ble.trusting = false;
+        return await waitOnline(45);
+      }
+    }
+    if (ble.mod) bleMsg("時間切れです。もう一度「信頼する」を押してください");
+  } finally {
+    e.target.disabled = ble.trusting = false;
+  }
+};
 onSubmit("#ble-name", (f) => bleDo({ c: "name", name: f.name.value.trim() }, "名前を変えました"));
 onSubmit("#ble-role", (f) => bleDo({ c: "role", role: f.role.value }, "種類を変えました。本体が起動し直します"));
 onSubmit("#ble-host", (f) => bleDo({ c: "server", host: f.host.value.trim(), key: state.setup?.key ?? "" }, "サーバーの住所を変えました"));

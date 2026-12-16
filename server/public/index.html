@@ -95,9 +95,24 @@
     <form id="ble-wifi">
       <h3>Wi-Fi</h3>
       <label>Wi-Fiの名前（2.4GHz） <input name="ssid" maxlength="32" required autocomplete="off" autocapitalize="off"></label>
-      <label>パスワード <input name="pass" type="password" maxlength="63" autocomplete="off"></label>
+      <label class="check"><input name="uni" type="checkbox"> 大学のWi-Fi（eduroamなど、ユーザーIDがいるもの）</label>
+      <div id="ble-uni" hidden>
+        <label>ユーザーID <input name="user" maxlength="64" placeholder="taro@example.ac.jp" autocomplete="off" autocapitalize="off"></label>
+      </div>
+      <label>パスワード <input name="pass" type="password" maxlength="64" autocomplete="off"></label>
+      <details id="ble-uni-more" hidden>
+        <summary>つながらないとき</summary>
+        <label>認証方式（大学の案内にあわせる） <select name="eap"><option value="peap">PEAP / MSCHAPv2</option><option value="ttls">TTLS / PAP</option></select></label>
+        <label>匿名ID（指定があるときだけ） <input name="anon" maxlength="64" autocomplete="off" autocapitalize="off"></label>
+      </details>
       <button class="ink">Wi-Fiを送る</button>
     </form>
+    <section id="ble-cert" hidden aria-labelledby="ble-cert-title">
+      <h3 id="ble-cert-title">この証明書を信頼しますか？</h3>
+      <dl><dt>サーバー</dt><dd data-f="name"></dd><dt>発行元</dt><dd data-f="issuer"></dd><dt>期限</dt><dd data-f="until"></dd><dt>SHA-256</dt><dd data-f="sha"></dd></dl>
+      <p>大学の案内にあるサーバー名か、スマホのeduroamで出る証明書と同じなら本物です。ちがうときは信頼しないでください。パスワードはまだ送っていません。</p>
+      <button id="ble-trust" class="ink wide">信頼する</button>
+    </section>
     <form id="ble-name">
       <h3>名前</h3>
       <label>モジュールの名前 <input name="name" maxlength="16" required autocomplete="off"></label>

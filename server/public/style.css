@@ -85,6 +85,12 @@ fieldset { border: 1.5px solid var(--line); border-radius: 6px; padding: 8px 12p
 .hint { margin: 0; color: var(--ink-2); font-size: .9rem; }
 .error { margin: 0; color: var(--stamp); } .error:empty { display: none; }
 .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+#ble-panel [hidden] { display: none; }
+#ble-msg { position: sticky; bottom: -20px; margin: 0; padding: 10px 0 16px; background: inherit; } #ble-msg:empty { display: none; }
+#ble-panel .check { display: flex; align-items: center; gap: 8px; } .check input { width: auto; }
+#ble-panel details label { margin-top: 10px; }
+#ble-cert { border: 2px solid var(--ink, currentColor); border-radius: 6px; padding: 12px; display: grid; gap: 10px; }
+#ble-cert dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; } #ble-cert dd { margin: 0; overflow-wrap: anywhere; } #ble-cert [data-f="sha"] { font-size: .8rem; }
 #ble-panel form { border-top: 1px solid var(--line); padding-top: 14px; }
 #ble-panel p { margin: 0; } .readout { font-size: 1.25rem; font-weight: 700; }
 summary { cursor: pointer; padding: 10px 0; }

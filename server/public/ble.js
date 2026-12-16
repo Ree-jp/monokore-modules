@@ -3,13 +3,14 @@ const SERVICE = "6d6f6e6f-6b6f-7265-8000-000000000001";
 const INFO = "6d6f6e6f-6b6f-7265-8000-000000000002";
 const DATA = "6d6f6e6f-6b6f-7265-8000-000000000003";
 const CMD = "6d6f6e6f-6b6f-7265-8000-000000000004";
+const CERT = "6d6f6e6f-6b6f-7265-8000-000000000005";
 
 const decode = (v) => JSON.parse(new TextDecoder().decode(v));
 
 export const supported = () => "bluetooth" in navigator;
 
 export class Module {
-  #info; #cmd; #device; #waiting = null; #tail = Promise.resolve();
+  #info; #cmd; #cert; #device; #waiting = null; #tail = Promise.resolve();
   onvalues = () => {};
   onclose = () => {};
 
@@ -24,6 +25,7 @@ export class Module {
     const svc = await (await device.gatt.connect()).getPrimaryService(SERVICE);
     m.#info = await svc.getCharacteristic(INFO);
     m.#cmd = await svc.getCharacteristic(CMD);
+    m.#cert = await svc.getCharacteristic(CERT);
     const data = await svc.getCharacteristic(DATA);
     data.addEventListener("characteristicvaluechanged", (e) => m.#receive(decode(e.target.value)));
     await data.startNotifications();
@@ -46,16 +48,23 @@ export class Module {
     return this.#queue(async () => decode(await this.#info.readValue()));
   }
 
+  /** 大学のWi-Fiで、信頼してよいか返事を待っている証明書 {sha, name, issuer, until}。なければ {} */
+  cert() {
+    return this.#queue(async () => decode(await this.#cert.readValue()));
+  }
+
   send(cmd) {
     return this.#queue(async () => {
-      let timer;
+      let timer, fail;
       const ack = new Promise((resolve, reject) => {
         this.#waiting = { resolve, reject };
-        timer = setTimeout(() => reject(new Error("返事がありません。近づけてもう一度ためしてください")), 5000);
+        fail = reject;
       });
       ack.catch(() => {});
       try {
         await this.#cmd.writeValueWithResponse(new TextEncoder().encode(JSON.stringify(cmd)));
+        // はじめての相手だと、上の書き込み中にスマホがペアリングの確認を出す。時間をはかるのは書き終わってから
+        timer = setTimeout(() => fail(new Error("返事がありません。近づけてもう一度ためしてください")), 5000);
         await ack;
       } finally {
         clearTimeout(timer);

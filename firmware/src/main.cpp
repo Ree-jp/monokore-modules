@@ -29,6 +29,10 @@ void Config::load() {
   name = p.getString("name", boardName + "-" + deviceId.substring(deviceId.length() - 4));
   ssid = p.getString("ssid", "");
   pass = p.getString("pass", "");
+  user = p.getString("user", "");
+  anon = p.getString("anon", "");
+  eap = p.getString("eap", "peap");
+  cert = p.getString("cert", "");
   host = p.getString("host", "");
   key = p.getString("key", "");
   role = p.getString("role", "auto");
@@ -42,6 +46,10 @@ void Config::save() const {
   p.putString("name", name);
   p.putString("ssid", ssid);
   p.putString("pass", pass);
+  p.putString("user", user);
+  p.putString("anon", anon);
+  p.putString("eap", eap);
+  p.putString("cert", cert);
   p.putString("host", host);
   p.putString("key", key);
   p.putString("role", role);
@@ -99,14 +107,24 @@ String handleCommand(const String& json, link_::From from) {
     config.role = r;
     config.save();
     restartAt = millis() + 500;  // ピンの使い方が変わるので起動し直す
+  } else if (c == "trust") {
+    if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
+    return link_::trust(d["sha"] | "", from);
   } else if (c == "wifi" || c == "server") {
     // つながらなくなると困る設定なので、手元(Bluetooth/USB)からだけ変えられる
     if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
     if (c == "wifi") {
       const String ssid = d["ssid"] | "";
       if (ssid.isEmpty() || ssid.length() > 32) return "Wi-Fiの名前を入れてください";
+      const String user = d["user"] | "", anon = d["anon"] | "", pass = d["pass"] | "";
+      if (user.length() > 64 || anon.length() > 64 || pass.length() > 64) return "IDとパスワードは64文字までです";
+      if (user.length() && pass.isEmpty()) return "パスワードを入れてください";
       config.ssid = ssid;
-      config.pass = d["pass"] | "";
+      config.pass = pass;
+      config.user = user;
+      config.anon = anon;
+      config.eap = strcmp(d["eap"] | "", "ttls") == 0 ? "ttls" : "peap";
+      config.cert = "";  // 新しい設定では、証明書をもう一度人に確かめてもらう
     }
     if (c == "server" || d["host"].is<const char*>()) {
       config.host = d["host"] | "";
@@ -129,7 +147,7 @@ static void readSerial() {
     const char ch = Serial.read();
     if (ch == '\r') continue;
     if (ch != '\n') {
-      if (line.length() < 512) line += ch;
+      if (line.length() < 1024) line += ch;
       continue;
     }
     if (line.length()) {
@@ -183,7 +201,7 @@ void loop() {
   if (sensors::roleChanged()) link_::sendHello();
   if (fresh) link_::sendValues();
 
-  if (M5.BtnA.wasClicked()) {
+  if (M5.BtnA.wasClicked() && !link_::confirmTrust()) {
     outputs::next();
     link_::sendEvent("click");
   }
