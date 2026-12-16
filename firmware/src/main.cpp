@@ -200,6 +200,7 @@ void loop() {
   const bool fresh = sensors::poll();
   if (sensors::roleChanged()) link_::sendHello();
   if (fresh) link_::sendValues();
+  if (sensors::pollBoard()) link_::sendBoard();
 
   if (M5.BtnA.wasClicked() && !link_::confirmTrust()) {
     outputs::next();

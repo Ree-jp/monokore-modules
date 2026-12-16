@@ -13,7 +13,16 @@ export const KEYS = {
   snd: { label: "おと", unit: "", seg: "", dec: 0, range: [0, 100], diff: [0, 50] },
   acc: { label: "ゆれ", unit: "G", seg: "", dec: 2, range: [1, 4], diff: [0, 3] },
   wt: { label: "おもさ", unit: "g", seg: "", dec: 1, range: [0, 1000], diff: [0, 500] },
+  tilt: { label: "かたむき", unit: "°", seg: "", dec: 0, range: [0, 180], diff: [0, 90] },
+  bat: { label: "でんち", unit: "%", seg: "", dec: 0, range: [0, 100], diff: [0, 50] },
+  chip: { label: "本体のおんど", unit: "℃", seg: "C", dec: 0, range: [20, 80], diff: [0, 20] },
+  rssi: { label: "でんぱ", unit: "dBm", seg: "", dec: 0, range: [-90, -40], diff: [0, 30] },
 };
+
+/** センサーをつないでいても、マイコン本体だけで分かる値 */
+export const BUILTIN = ["acc", "tilt", "bat", "chip", "rssi"];
+/** そのモジュールでいま使える値。本体の値は、あるものだけ */
+export const builtinOf = (n) => BUILTIN.filter((k) => k in n.values && !ROLES[n.role].keys.includes(k));
 
 export const ROLES = {
   env: { label: "温湿度・気圧", keys: ["temp", "hum", "pres"] },

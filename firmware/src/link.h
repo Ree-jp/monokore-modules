@@ -7,6 +7,7 @@ enum class From { Server, Phone, Usb };
 void begin();
 void tick();
 void sendValues();             // センサーの値を送る
+void sendBoard();              // マイコン本体の値を送る
 void sendEvent(const char* name);  // ボタンなどのできごとを送る
 void sendHello();              // 自分の情報を送り直す(名前や役割が変わったとき)
 void reconnectWifi();

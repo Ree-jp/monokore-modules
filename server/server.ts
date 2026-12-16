@@ -29,7 +29,7 @@ const HISTORY = 3 * 60 * 60; // 1秒ごとに3時間分
 type Sock = ServerWebSocket<{ kind: "node" | "ui"; node?: string }>;
 type Node = {
   id: string; name: string; board: string; role: string; want: string; outs: string[]; bright: number;
-  problem: string; values: Record<string, number | null>; at: number; sock: Sock | null;
+  problem: string; values: Record<string, number | null>; at: Record<string, number>; sock: Sock | null;
   sent: string; sentAt: number;
 };
 
@@ -63,7 +63,7 @@ let dirty = true;
 
 const lookup = (s: Source): number | null => {
   const n = nodes.get(s.node);
-  if (!n?.sock || Date.now() - n.at > STALE_MS) return null;
+  if (!n?.sock || Date.now() - (n.at[s.key] ?? 0) > STALE_MS) return null;
   return n.values[s.key] ?? null;
 };
 
@@ -99,7 +99,7 @@ function fromNode(ws: Sock, m: any) {
     nodes.set(id, {
       id, role, name: str(m.name, 48) || id, board: str(m.board, 24), want: str(m.want, 12),
       outs: str(m.outs, 40).split(",").filter(Boolean), bright: Number(m.bright) || 0, problem: str(m.problem, 200),
-      values: old?.role === role ? old.values : {}, at: old?.at ?? 0, sock: ws, sent: "", sentAt: 0,
+      values: old?.role === role ? old.values : {}, at: old?.role === role ? old.at : {}, sock: ws, sent: "", sentAt: 0,
     });
     if (!old?.sock) console.log(`接続: ${str(m.name, 48)} (${id}, ${(ROLES as any)[role].label})`);
     autoLink();
@@ -110,8 +110,10 @@ function fromNode(ws: Sock, m: any) {
   if (!n || n.sock !== ws) return;
   if (m.t === "data" && m.v && typeof m.v === "object") {
     for (const key of Object.keys(KEYS))
-      if (Object.hasOwn(m.v, key)) n.values[key] = Number.isFinite(m.v[key]) ? m.v[key] : null;
-    n.at = Date.now();
+      if (Object.hasOwn(m.v, key)) {
+        n.values[key] = Number.isFinite(m.v[key]) ? m.v[key] : null;
+        n.at[key] = Date.now(); // 本体の値は届いていてもセンサーが止まっていることがあるので、値ごとに見る
+      }
     dirty = true;
   } else if (m.t === "event" && m.e === "hold") {
     // 表示モジュールのボタンを長押し → そこに出している値をぜんぶゼロあわせ
@@ -170,7 +172,9 @@ function snapshot() {
     t: "state",
     // 画面がBluetoothで本体を設定するときに使う。ここに届くのは合言葉を確認できた相手だけ
     setup: KEY ? { key: KEY } : { httpsPort: HTTPS_PORT },
-    nodes: [...nodes.values()].map(({ sock, sent, sentAt, at, ...n }) => ({ ...n, online: !!sock })),
+    nodes: [...nodes.values()].map(({ sock, sent, sentAt, at, ...n }) => ({
+      ...n, online: !!sock, values: Object.fromEntries(Object.keys(n.values).map((key) => [key, lookup({ node: n.id, key })])),
+    })),
     links: links.map((l) => ({ ...l, value: linkValue(l, lookup), item: linkItem(l, lookup) })),
   });
 }

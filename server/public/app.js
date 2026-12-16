@@ -1,4 +1,4 @@
-import { KEYS, OPS, ROLES, fmt, isDiff, segText } from "./meta.js";
+import { KEYS, builtinOf, OPS, ROLES, fmt, isDiff, segText } from "./meta.js";
 import { Module, supported } from "./ble.js";
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -217,6 +217,8 @@ function nodeCard(n) {
       ...ROLES[n.role].keys.filter((k) => k in n.values).map((k) => el("div", { className: "value" },
         el("div", {}, el("div", { className: "name" }, KEYS[k].label), el("div", { className: "num" }, el("span", { "data-val": `${n.id}/${k}` }), el("small", {}, KEYS[k].unit))),
         spark(`${n.id}/${k}`, k))),
+      builtinOf(n).length > 0 && el("dl", { className: "builtin", "aria-label": "マイコン本体の値" },
+        ...builtinOf(n).map((k) => el("div", {}, el("dt", {}, KEYS[k].label), el("dd", {}, el("span", { "data-val": `${n.id}/${k}` }), KEYS[k].unit)))),
       shown.length > 0 && el("p", { className: "note" }, `表示中：${shown.join("、")}`)),
     el("div", { className: "acts" },
       n.online && el("button", { onclick: cmd("identify") }, "光らせる"),
@@ -251,7 +253,7 @@ function render() {
 const linkForm = $("#link-form");
 for (const [v, o] of Object.entries(OPS)) linkForm.op.append(new Option(o.label, v));
 
-const sourceOptions = (filter = () => true) => state.nodes.flatMap((n) => ROLES[n.role].keys.filter((k) => filter(n, k)).map((k) => new Option(`${n.name} の ${KEYS[k].label}`, `${n.id}/${k}`)));
+const sourceOptions = (filter = () => true) => state.nodes.flatMap((n) => [...ROLES[n.role].keys, ...builtinOf(n)].filter((k) => filter(n, k)).map((k) => new Option(`${n.name} の ${KEYS[k].label}`, `${n.id}/${k}`)));
 const split = (v) => { const i = v.lastIndexOf("/"); return { node: v.slice(0, i), key: v.slice(i + 1) }; };
 function fill(select, options) {
   const old = select.value;
@@ -364,7 +366,8 @@ $("#ble-connect").onclick = async (e) => {
   try {
     const m = await Module.find();
     ble.mod = m;
-    m.onvalues = (v) => ($("#ble-values").textContent = Object.entries(v).map(([k, x]) => `${KEYS[k].label} ${fmt(k, x)}${KEYS[k].unit}`).join("　"));
+    let all = {};
+    m.onvalues = (v) => ($("#ble-values").textContent = Object.entries((all = { ...all, ...v })).map(([k, x]) => `${KEYS[k].label} ${fmt(k, x)}${KEYS[k].unit}`).join("　"));
     m.onclose = () => {
       if (ble.mod !== m) return;
       ble.mod = null;

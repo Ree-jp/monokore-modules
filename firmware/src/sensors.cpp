@@ -3,6 +3,7 @@
 #include <M5Unified.h>
 #include <M5_STHS34PF80.h>
 #include <VL53L1X.h>
+#include <WiFi.h>
 #include <Wire.h>
 #include <mkcore.h>
 
@@ -268,9 +269,21 @@ class MicSensor : public Sensor {
 #endif
 
 // ---- 内蔵の加速度センサー : ゆれ --------------------------------------
-class ImuSensor : public Sensor {
-  float peak_ = 0;
+static float imuPeak = 0, boardPeak = 0, tilt = NAN;  // ImuSensor用 / 本体の情報用
 
+static void readImu() {
+  static uint32_t last = 0;
+  if (!M5.Imu.isEnabled() || millis() - last < 10) return;
+  last = millis();
+  float x, y, z;
+  if (!M5.Imu.update() || !M5.Imu.getAccel(&x, &y, &z)) return;
+  const float g = sqrtf(x * x + y * y + z * z);
+  imuPeak = fmaxf(imuPeak, g);
+  boardPeak = fmaxf(boardPeak, g);
+  if (g > 0.5f) tilt = acosf(constrain(z / g, -1.0f, 1.0f)) * RAD_TO_DEG;  // 0=水平 90=横 180=裏返し
+}
+
+class ImuSensor : public Sensor {
  public:
   const char* role() const override { return "imu"; }
 
@@ -281,12 +294,9 @@ class ImuSensor : public Sensor {
   }
 
   bool poll() override {
-    float x, y, z;
-    if (M5.Imu.update() && M5.Imu.getAccel(&x, &y, &z))
-      peak_ = fmaxf(peak_, sqrtf(x * x + y * y + z * z));
-    if (!due(200) || peak_ == 0) return false;
-    values[0].value = peak_;  // 0.2秒間で一番大きかった値
-    peak_ = 0;
+    if (!due(200) || imuPeak == 0) return false;
+    values[0].value = imuPeak;  // 0.2秒間で一番大きかった値
+    imuPeak = 0;
     return true;
   }
 };
@@ -301,7 +311,10 @@ static bool     useI2c = false, changed = false;
 static uint32_t lastScan = 0;
 
 static void setRole(const char* r) {
-  if (roleName != r) changed = true;
+  if (roleName != r) {
+    changed = true;
+    Serial.printf("sensor: %s\n", r);
+  }
   roleName = r;
 }
 
@@ -373,10 +386,39 @@ bool poll() {
     const bool idle = !segAddr && (!sensor || roleName == "imu");
     if (idle && millis() - lastScan >= 2000) {
       lastScan = millis();
-      scan();
+      const bool found = scan();
+      // さしても見つからないときの手がかり。様子が変わったときだけ出す
+      Wire.beginTransmission(0x44);
+      const uint8_t  err = found ? 0 : Wire.endTransmission();
+      const uint32_t took = millis() - lastScan;
+      static int     lastState = -1;
+      const int      state = err * 10 + (took > 150);
+      if (!found && state != lastState) Serial.printf("scan: none (err %u, %u ms)\n", err, (unsigned)took);
+      lastState = state;
     }
   }
   return sensor && sensor->poll();
+}
+
+static std::vector<Reading> boardValues;
+const std::vector<Reading>& board() { return boardValues; }
+
+bool pollBoard() {
+  readImu();
+  static uint32_t last = 0;
+  if (millis() - last < 1000) return false;
+  last = millis();
+  boardValues.clear();
+  if (boardPeak > 0) {
+    if (roleName != "imu") boardValues.push_back({"acc", boardPeak});
+    boardValues.push_back({"tilt", tilt});
+  }
+  boardPeak = 0;
+  const int bat = M5.Power.getBatteryLevel();  // 電池のないボードでは負の数
+  if (bat >= 0 && bat <= 100) boardValues.push_back({"bat", (float)bat});
+  boardValues.push_back({"chip", temperatureRead()});
+  if (WiFi.status() == WL_CONNECTED) boardValues.push_back({"rssi", (float)WiFi.RSSI()});
+  return true;
 }
 
 const char* role() { return roleName.c_str(); }

@@ -1,6 +1,7 @@
 // Groveにつないだセンサーを見つけて読む
 #pragma once
 #include <memory>
+#include <vector>
 
 #include "config.h"
 
@@ -32,6 +33,8 @@ class Sensor {
 namespace sensors {
 void        begin();
 bool        poll();         // 新しい値が出たら true
+bool        pollBoard();    // マイコン本体の値(ゆれ・電池など)がそろったら true。毎ループ呼ぶ
+const std::vector<Reading>& board();
 const char* role();         // env / tof / tmos / light / scale / hall / mic / imu / display / seg / none
 const char* problem();      // 使えない理由。なければ ""
 Sensor*     current();      // センサーがなければ nullptr

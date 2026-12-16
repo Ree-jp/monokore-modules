@@ -108,3 +108,20 @@ test("公開モードでは、合言葉がないと見ることも操作する�
     rmSync(d, { recursive: true });
   }
 }, 15000);
+
+test("本体の値だけ届きつづけても、止まったセンサーの値は古いまま使わない", async () => {
+  const n = await node("board", "env"), ui = client("/ui");
+  const values = () => ui.last((m) => m.t === "state")?.nodes.find((x: any) => x.id === "board")?.values;
+  n.send({ t: "data", v: { temp: 20 } });
+  await until(() => values()?.temp === 20, "温度");
+  const timer = setInterval(() => n.send({ t: "data", v: { acc: 1.5, rssi: -60 } }), 500);
+  try {
+    await until(() => values()?.acc === 1.5, "本体の値");
+    await sleep(6500); // STALE_MS より長く
+    expect(values()).toEqual({ temp: null, acc: 1.5, rssi: -60 });
+  } finally {
+    clearInterval(timer);
+    n.close();
+    ui.close();
+  }
+}, 15000);

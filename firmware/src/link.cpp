@@ -33,8 +33,11 @@ static eap::Cert        pending;           // 信頼してよいか、人の返�
 static uint32_t         trustUntil = 0;    // この時刻までに本体のボタンを押すと信頼する(0=待っていない)
 static uint32_t         nextTry = 0;       // 次につなぎ直す時刻
 static bool             proven = false;    // 今の設定で一度はつながった
+static uint8_t          dropped = 0;       // 理由がはっきりしないまま切れた回数
 static uint8_t          rejected = 0;      // IDやパスワードを続けて断られた回数
 static volatile uint8_t dropReason = 0;    // Wi-Fiが切れた理由(Wi-Fi側のタスクが書く)
+// つなぎ始めの1回は、正しい設定でも切れることがあるので数えるだけにする
+static bool loginFailed() { return rejected >= 2 || dropped >= 3; }
 static bool isUni() { return config.user.length() > 0; }
 
 // ---- 送る内容 ---------------------------------------------------------
@@ -57,7 +60,7 @@ static String infoJson(bool forPhone) {
     d["host"] = config.host;
     if (isUni()) d["uni"] = true;
     if (pending.sha.length()) d["why"] = "cert";
-    else if (rejected) d["why"] = "auth";
+    else if (loginFailed()) d["why"] = "auth";
   }
   String s;
   serializeJson(d, s);
@@ -76,22 +79,26 @@ void sendHello() {
   refreshInfo();
 }
 
-void sendValues() {
-  Sensor* s = sensors::current();
-  if (!s || (!wsUp && !bleUp)) return;
+static void sendReadings(const Reading* r, size_t n) {
+  if (!n || (!wsUp && !bleUp)) return;
   JsonDocument d;
   d["t"] = "data";
   JsonObject v = d["v"].to<JsonObject>();
-  for (uint8_t i = 0; i < s->count; ++i) {
-    const float x = s->values[i].value;
-    if (isfinite(x)) v[s->values[i].key] = serialized(String(x, 2));
-    else v[s->values[i].key] = nullptr;
+  for (size_t i = 0; i < n; ++i) {
+    if (isfinite(r[i].value)) v[r[i].key] = serialized(String(r[i].value, 2));
+    else v[r[i].key] = nullptr;
   }
   String out;
   serializeJson(d, out);
   if (wsUp) ws.sendTXT(out);
   if (bleUp) chData->notify(out);
 }
+
+void sendValues() {
+  if (Sensor* s = sensors::current()) sendReadings(s->values, s->count);
+}
+
+void sendBoard() { sendReadings(sensors::board().data(), sensors::board().size()); }
 
 void sendEvent(const char* name) {
   if (!wsUp) return;
@@ -126,7 +133,7 @@ static void setPending(const eap::Cert& c) {
 void reconnectWifi() {
   WiFi.disconnect();
   setPending({});
-  rejected = 0;
+  rejected = dropped = 0;
   proven = false;
   dropReason = 0;
   nextTry = millis() + 20000;
@@ -176,9 +183,9 @@ static void tickUni() {
     refreshInfo();
   }
   if (wifiUp()) {
-    if (pending.sha.length() || rejected) {
+    if (pending.sha.length() || rejected || dropped) {
       setPending({});
-      rejected = 0;
+      rejected = dropped = 0;
       refreshInfo();
     }
     proven = true;
@@ -192,14 +199,15 @@ static void tickUni() {
     const bool absent = r == WIFI_REASON_NO_AP_FOUND || r == WIFI_REASON_BEACON_TIMEOUT || r == WIFI_REASON_ASSOC_LEAVE;
     // 断り方はアクセスポイントしだいなので、まだ一度もつながっていないうちは広めに「断られた」とみなす
     if (pending.sha.isEmpty() && (refused || (!proven && !absent))) {
-      if (rejected < 255) ++rejected;
-      Serial.println("wifi: rejected");
+      uint8_t& n = refused ? rejected : dropped;
+      if (n < 255) ++n;
+      if (loginFailed()) Serial.println("wifi: rejected");
       refreshInfo();
     }
   }
   if ((int32_t)(millis() - nextTry) < 0) return;
   // まちがったパスワードをくり返し送ると、大学のIDがロックされることがある
-  nextTry = millis() + (pending.sha.length() ? 60000 : rejected >= 2 ? 600000 : 20000);
+  nextTry = millis() + (pending.sha.length() ? 60000 : rejected >= 2 ? 600000 : loginFailed() ? 300000 : 20000);
   eap::connect();
 }
 
@@ -254,6 +262,7 @@ static void onWs(WStype_t type, uint8_t* data, size_t len) {
       sendHello();
       break;
     case WStype_DISCONNECTED:
+      if (wsUp) Serial.println("server: disconnected");
       wsUp = false;
       refreshInfo();
       break;
@@ -313,7 +322,10 @@ void begin() {
   beginBle();
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(deviceId.c_str());
-  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { dropReason = info.wifi_sta_disconnected.reason; },
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    dropReason = info.wifi_sta_disconnected.reason;
+    Serial.printf("wifi: dropped (reason %u)\n", info.wifi_sta_disconnected.reason);
+  },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   reconnectWifi();
   ws.onEvent(onWs);
@@ -352,6 +364,14 @@ void tick() {
   if (!up) return;
   if (!wsUp) findServer();
   if (wsStarted) ws.loop();
+
+  // サーバーにつながらないときの手がかり
+  static uint32_t lastNote = 0;
+  if (!wsUp && millis() - lastNote >= 10000) {
+    lastNote = millis();
+    Serial.printf("server: waiting (free heap %u, largest %u, phone %d)\n", (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap(), bleUp);
+  }
 }
 
 }  // namespace link_
