@@ -16,7 +16,7 @@
 
 1. **サーバーを動かす** … `start.command` をダブルクリック。表示された `http://…:8787` をスマホで開く（Macと同じWi-Fi）。
    Macが「受信接続を許可しますか」ときいたら許可する。
-2. **書き込む** … マイコンをUSBで1台ずつつなぎ、`flash.command` をダブルクリックしてボードを選ぶ。初回だけ準備に時間がかかる（空き容量が8GBほど必要）。
+2. **書き込む** … マイコンをUSBでつなぎ（何台でもよい）、`flash.command` をダブルクリックする。種類は自動で見分け、一覧を見て確かめてから書き込む。初回だけ準備に時間がかかる（空き容量が8GBほど必要）。
 3. **Wi-Fiを教える** … 次のどちらか。2.4GHzのWi-Fiだけ使える。
    - 書き込みの最後に `y` と答えて、USBのまま入力する
    - 画面の「Bluetoothで設定」から送る
@@ -116,5 +116,5 @@ server/    Bun + TypeScript。追加パッケージなし
 ```
 
 - 手動で書き込む: `cd firmware && ./pio run -e nanoc6 -t upload`（ほか `atom-matrix` `sticks3` `stickc-plus2` `core2`）
-- テスト: `cd server && bun test` / `firmware/test/host/run.sh`
+- テスト: `cd server && bun test` / `firmware/test/host/run.sh` / `cd firmware && .venv/bin/python test/tools/test_flash.py`
 - センサーを増やす: `sensors.cpp` にクラスを1つ足して `scan()` に番地を書き、値の名前を `mkcore.cpp` の `KEYS` と `server/public/meta.js` に足す
