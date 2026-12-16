@@ -1,0 +1,38 @@
+// 本体に保存する設定と、画面に出す項目の型
+#pragma once
+#include <Arduino.h>
+
+constexpr const char* FW_VERSION = "1.0.0";
+constexpr uint16_t    BEACON_PORT = 8788;  // サーバーが「ここにいるよ」と知らせてくるUDPポート
+
+struct Config {
+  String  name;    // 表示名(日本語OK)
+  String  ssid, pass;
+  String  host;    // 空なら自動でさがす。"192.168.1.5:8787" や "https://example.com" のように固定もできる
+  String  key;     // 公開サーバーの合言葉
+  String  role;    // auto / hall / mic / imu / display
+  uint8_t bright;  // 明るさ 0〜100
+
+  void load();
+  void save() const;
+};
+
+extern Config config;
+extern String deviceId;   // mono-a1b2c3
+extern String boardName;  // NanoC6 など
+
+// センサーが読んだ1つの値
+struct Reading {
+  const char* key;
+  float       value;
+};
+
+// 画面・LED・7セグに出す1項目
+struct Item {
+  float   value = NAN;
+  String  label, unit;
+  char    segUnit = 0;
+  uint8_t dec = 1;
+  float   pos = NAN;  // 0〜1。色やバーに使う
+  bool    alert = false;
+};

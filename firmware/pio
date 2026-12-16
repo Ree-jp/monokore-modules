@@ -1,0 +1,11 @@
+#!/bin/bash
+# このプロジェクト専用の PlatformIO を使うラッパー。初回だけ .venv に自動で入れる。
+#   ./pio run -e nanoc6 -t upload
+DIR="$(cd "$(dirname "$0")" && pwd)"
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if [ ! -x "$DIR/.venv/bin/pio" ]; then
+  command -v uv >/dev/null 2>&1 || { echo "ERROR: uv が必要です: brew install uv"; exit 2; }
+  echo "初回準備: 専用の PlatformIO を入れています…"
+  uv venv -q --python 3.12 "$DIR/.venv" && uv pip install -q --python "$DIR/.venv/bin/python" "platformio==6.2.0" pip || exit 2
+fi
+cd "$DIR" && exec "$DIR/.venv/bin/pio" "$@"

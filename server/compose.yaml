@@ -1,0 +1,33 @@
+# 公開用: https://monokore.ree-jp.net （Traefik が https を受けて、このコンテナへ渡す）
+#   1. 同じフォルダの .env に合言葉を書く:  (umask 077; echo "ACCESS_KEY=$(openssl rand -hex 16)" > .env)
+#   2. docker compose up -d --build
+name: monokore
+services:
+  monokore:
+    build: .
+    image: monokore-server:latest
+    container_name: monokore
+    restart: unless-stopped
+    environment:
+      ACCESS_KEY: ${ACCESS_KEY:?.env に ACCESS_KEY を設定してください}
+    networks: [traefik_web]
+    volumes: [data:/data]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging:
+      options: { max-size: 5m, max-file: "3" }
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik_web
+      traefik.http.routers.monokore.rule: Host(`monokore.ree-jp.net`)
+      traefik.http.routers.monokore.entrypoints: websecure
+      traefik.http.routers.monokore.tls.certresolver: leresolver
+      traefik.http.services.monokore.loadbalancer.server.port: "8787"
+networks:
+  traefik_web:
+    external: true
+volumes:
+  data:

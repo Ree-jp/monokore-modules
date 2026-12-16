@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>monokore</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📦</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>monokore</h1>
+  <p id="status" role="status">サーバーにつないでいます…</p>
+  <button id="ble-open" class="ink">Bluetoothで設定</button>
+</header>
+
+<main>
+  <section aria-labelledby="h-links">
+    <div class="head">
+      <h2 id="h-links">つなぎ方</h2>
+      <button id="link-open">つなぎ方をふやす</button>
+    </div>
+    <div id="links"></div>
+  </section>
+
+  <section aria-labelledby="h-nodes">
+    <div class="head">
+      <h2 id="h-nodes">モジュール</h2>
+      <a href="/api/csv" download>記録をCSVで保存</a>
+    </div>
+    <div id="nodes"></div>
+  </section>
+</main>
+
+<dialog id="key-dialog" aria-labelledby="key-title">
+  <form id="key-form">
+    <h2 id="key-title">合言葉を入れてください</h2>
+    <label>合言葉 <input name="key" type="password" required autocomplete="current-password"></label>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button class="ink">はいる</button></div>
+  </form>
+</dialog>
+
+<dialog id="link-dialog" aria-labelledby="link-title">
+  <form id="link-form">
+    <h2 id="link-title">つなぎ方をふやす</h2>
+    <label>どうする？ <select name="op"></select></label>
+    <label>A の値 <select name="a"></select></label>
+    <label class="two">B の値 <select name="b"></select></label>
+    <label>どこに出す？ <select name="target"></select></label>
+    <fieldset>
+      <legend>お知らせ（光や音）</legend>
+      <select name="cmp" aria-label="お知らせの条件">
+        <option value="">つけない</option>
+        <option value=">">これより大きいとき</option>
+        <option value="<">これより小さいとき</option>
+      </select>
+      <input name="alert" type="number" step="any" aria-label="お知らせの数字" hidden>
+    </fieldset>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" data-close>やめる</button><button class="ink">つなぐ</button></div>
+  </form>
+</dialog>
+
+<dialog id="node-dialog" aria-labelledby="node-title">
+  <form id="node-form">
+    <h2 id="node-title">モジュールの設定</h2>
+    <label>名前 <input name="name" maxlength="16" required autocomplete="off"></label>
+    <label>明るさ <input name="bright" type="range" min="0" max="100" step="5"></label>
+    <label>センサーの種類
+      <select name="role">
+        <option value="auto">自動で見つける</option>
+        <option value="hall">磁石（ホールセンサー）</option>
+        <option value="mic">音（PDMマイク）</option>
+        <option value="imu">ゆれ（本体の加速度センサー）</option>
+        <option value="display">センサーなし・表示だけ</option>
+      </select>
+    </label>
+    <p class="hint">磁石と音のセンサーは自動で見つからないので、ここでえらびます。変えると本体が起動し直します。</p>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" data-close>やめる</button><button class="ink">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="ble-dialog" aria-labelledby="ble-title">
+  <h2 id="ble-title">Bluetoothで設定</h2>
+  <div id="ble-none" hidden></div>
+  <div id="ble-find">
+    <p>モジュールの電源を入れて、近くに置いてください。「mono-」で始まる名前が出てきます。</p>
+    <button id="ble-connect" class="ink wide">モジュールをさがす</button>
+  </div>
+  <div id="ble-panel" hidden>
+    <p id="ble-info"></p>
+    <p id="ble-values" class="readout"></p>
+    <form id="ble-wifi">
+      <h3>Wi-Fi</h3>
+      <label>Wi-Fiの名前（2.4GHz） <input name="ssid" maxlength="32" required autocomplete="off" autocapitalize="off"></label>
+      <label>パスワード <input name="pass" type="password" maxlength="63" autocomplete="off"></label>
+      <button class="ink">Wi-Fiを送る</button>
+    </form>
+    <form id="ble-name">
+      <h3>名前</h3>
+      <label>モジュールの名前 <input name="name" maxlength="16" required autocomplete="off"></label>
+      <button>名前を変える</button>
+    </form>
+    <details>
+      <summary>そのほか</summary>
+      <form id="ble-role">
+        <label>センサーの種類 <select name="role"></select></label>
+        <button>種類を変える</button>
+      </form>
+      <form id="ble-host">
+        <label>サーバーの住所（空なら自動） <input name="host" placeholder="https://… または 192.168.1.5:8787" autocomplete="off" autocapitalize="off"></label>
+        <button>サーバーを決める</button>
+      </form>
+      <label>明るさ <input id="ble-bright" type="range" min="0" max="100" step="5"></label>
+    </details>
+    <div class="buttons"><button id="ble-identify">光らせる</button><button id="ble-leave">切断する</button></div>
+  </div>
+  <p id="ble-msg" role="status"></p>
+  <div class="buttons"><button type="button" data-close>とじる</button></div>
+</dialog>
+
+<div id="toast" role="alert" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

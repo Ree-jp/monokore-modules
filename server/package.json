@@ -1,0 +1,10 @@
+{
+  "name": "monokore-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun server.ts",
+    "sim": "bun sim.ts",
+    "test": "bun test"
+  }
+}
