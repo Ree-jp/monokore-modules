@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <mkcore.h>
 
+#include "battery.h"
 #include "link.h"
 #include "sensors.h"
 
@@ -171,7 +172,7 @@ static void drawSeg(const Item* cur, bool dim) {
 
 // ---- 外から呼ぶもの ---------------------------------------------------
 void applyBrightness() {
-  M5.Display.setBrightness(20 + config.bright * 2);
+  if (battery::lcdOn()) M5.Display.setBrightness(20 + config.bright * 2);  // 消えている画面はつけない
   M5.Led.setBrightness(4 + config.bright * 3 / 4);  // まぶしすぎないように上限をおさえる
   lastSegLevel = -1;
 }
@@ -207,6 +208,7 @@ static void beep(float hz, uint32_t ms) {
 
 void identify() {
   identifyUntil = millis() + 3000;
+  battery::wake();
   beep(1760, 150);
 }
 
@@ -238,12 +240,15 @@ void tick() {
 
   bool alert = false;
   for (const Item& it : list) alert |= it.alert;
-  if (alert && !wasAlert) beep(2000, 300);
+  if (alert && !wasAlert) {
+    beep(2000, 300);
+    battery::wake();
+  }
   wasAlert = alert;
 
   const bool identifying = (int32_t)(identifyUntil - now) > 0;
   const bool off = now / 250 % 2;
-  if (hasLcd) drawLcd(list, cur, (alert || identifying) && !off);
+  if (hasLcd && battery::lcdOn() && !battery::drawPage(canvas)) drawLcd(list, cur, (alert || identifying) && !off);
   drawLeds(cur, off, identifying);
   drawSeg(cur, (identifying || (cur && cur->alert)) && off);
   if (M5.getBoard() == m5::board_t::board_M5NanoC6)

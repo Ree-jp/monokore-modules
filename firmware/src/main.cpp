@@ -5,12 +5,14 @@
 //   Wi-Fiの設定や名前の変更は、スマホのBluetoothかUSBシリアルから行う。
 //
 //   ボタン: 短く押す = 次の項目 / 1秒長押し = ゼロあわせ
+//   StickS3 / Core2 は電池持ちを記録する。StickS3 は電池のとき画面を消し、消えているときのボタンは画面をつけるだけ (battery.h)
 
 #include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <mkcore.h>
 
+#include "battery.h"
 #include "link.h"
 #include "outputs.h"
 #include "sensors.h"
@@ -193,7 +195,7 @@ static void readSerial() {
       if (line.length() < 1024) line += ch;
       continue;
     }
-    if (line.length()) {
+    if (line.length() && !battery::serialLine(line)) {
       const String err = handleCommand(line, link_::From::Usb);
       Serial.println(err.isEmpty() ? "ok" : "error: " + err);
     }
@@ -232,6 +234,7 @@ void setup() {
   sensors::begin();
   outputs::begin();
   link_::begin();
+  battery::begin();
   Serial.printf("\n%s (%s) role=%s fw=%s\n", deviceId.c_str(), boardName.c_str(), sensors::role(),
                 FW_VERSION);
 }
@@ -245,11 +248,13 @@ void loop() {
   if (fresh) link_::sendValues();
   if (sensors::pollBoard()) link_::sendBoard();
 
-  if (M5.BtnA.wasClicked() && !link_::confirmTrust()) {
+  battery::tick();
+  if (M5.BtnA.wasClicked() && !battery::wake() && !link_::confirmTrust()) {
     outputs::next();
     link_::sendEvent("click");
   }
   if (M5.BtnA.wasHold()) {
+    battery::wake();
     Sensor* s = sensors::current();
     if (!s || !s->zero()) link_::sendEvent("hold");  // サーバー側で「差」のゼロあわせ
     outputs::identify();

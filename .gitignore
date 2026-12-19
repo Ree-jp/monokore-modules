@@ -7,3 +7,4 @@ server/data/
 .DS_Store
 .env
 __pycache__/
+logs/
