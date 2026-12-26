@@ -3,7 +3,7 @@
 #include "config.h"
 
 namespace link_ {  // "link" はPOSIXの関数名とぶつかる
-enum class From { Server, Phone, Usb };
+enum class From { Server, Phone, Master, Usb };  // Master = Core2の親機
 void begin();
 void tick();
 void sendValues();             // センサーの値を送る
@@ -19,6 +19,9 @@ bool confirmTrust();           // 本体のボタンが押された。信頼の�
 bool wifiUp();
 bool serverUp();
 bool phoneUp();
+bool masterUp();               // Core2の親機とBluetoothでつながっている
+String masterName();
+bool linked();                 // サーバーか親機のどちらかとつながっている
 }  // namespace link_
 
 // main.cpp にある。届いた命令を実行し、失敗したら理由を返す(成功なら空)

@@ -10,6 +10,14 @@
 // ---- I2C の小道具 -----------------------------------------------------
 static int pinYellow = -1, pinWhite = -1;  // Groveの黄(SDA)と白(SCL)
 
+static String issue;            // 使えない理由。なければ ""
+static bool   changed = false;  // 役割か理由が変わった(サーバーに知らせる)
+[[maybe_unused]] static void setIssue(const char* why) {
+  if (issue == why) return;
+  issue = why;
+  changed = true;
+}
+
 static bool present(uint8_t addr) {
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
@@ -119,7 +127,7 @@ class TofSensor : public Sensor {
 
 // ---- TMOS PIR (STHS34PF80) : 人・動き ---------------------------------
 class TmosSensor : public Sensor {
-  M5_STHS34PF80 tmos_;
+  M5_STHS34PF80 tmos_{};  // 中の _wire が初期化されないライブラリなので {} で0にする。ないとゴミの値を使って落ちる
 
  public:
   const char* role() const override { return "tmos"; }
@@ -225,9 +233,20 @@ class HallSensor : public Sensor {
 // 黄=データ、白=クロック。ESP32-C6 はPDM録音の変換回路がないので使えない
 #if !CONFIG_IDF_TARGET_ESP32C6
 class MicSensor : public Sensor {
-  static constexpr size_t N = 1024;  // 16kHzで64ms
-  int16_t buf_[N];
-  bool    started_ = false;
+  static constexpr size_t N = 512;  // 16kHzで32ms
+  int16_t  buf_[N * 2];              // 左右を交互に
+  bool     started_ = false;
+  uint32_t heardAt_ = 0, loggedAt_ = 0;
+
+  // ch: 0=左 1=右。音の揺れの大きさの2乗平均
+  float power(int ch) const {
+    int32_t sum = 0;
+    for (size_t i = ch; i < N * 2; i += 2) sum += buf_[i];
+    const float mean = (float)sum / N;
+    float       sq = 0;
+    for (size_t i = ch; i < N * 2; i += 2) sq += (buf_[i] - mean) * (buf_[i] - mean);
+    return sq / N;
+  }
 
  public:
   const char* role() const override { return "mic"; }
@@ -241,9 +260,11 @@ class MicSensor : public Sensor {
     cfg.pin_ws = pinWhite;
     cfg.pin_bck = cfg.pin_mck = -1;
     cfg.use_adc = false;
+    cfg.stereo = true;  // マイクが左右どちらに出すかは製品しだいなので、両方きく
     cfg.i2s_port = I2S_NUM_0;  // PDMを扱えるのは0番だけ
     cfg.sample_rate = 16000;
     M5.Mic.config(cfg);
+    heardAt_ = millis();
     return M5.Mic.begin();
   }
 
@@ -251,17 +272,25 @@ class MicSensor : public Sensor {
     if (M5.Mic.isRecording()) return false;
     bool fresh = false;
     if (started_) {
-      int32_t sum = 0;
-      for (int16_t s : buf_) sum += s;
-      const float mean = (float)sum / N;
-      float       sq = 0;
-      for (int16_t s : buf_) sq += (s - mean) * (s - mean);
+      const float    left = power(0), right = power(1), loud = max(left, right);
+      const uint32_t now = millis();
+      // つながっていれば静かな部屋でも少しは揺れる。ぴったり動かないのは届いていないしるし
+      if (loud > 0.25f) {
+        heardAt_ = now;
+        setIssue("");
+      } else if (now - heardAt_ > 3000) {
+        setIssue("マイクから音がとどいていません。ケーブルを奥までさしてください");
+      }
+      if (now - loggedAt_ >= 5000) {
+        loggedAt_ = now;
+        Serial.printf("mic: left %.1f right %.1f\n", sqrtf(left), sqrtf(right));
+      }
       // 最大音量を0dBとして -70〜0dB を 0〜100 にする。騒音計のdBではなく目安
-      const float db = 10.0f * log10f(sq / N / (32768.0f * 32768.0f) + 1e-10f);
+      const float db = 10.0f * log10f(loud / (32768.0f * 32768.0f) + 1e-10f);
       values[0].value = mk::position(db, -70, 0) * 100;
       fresh = true;
     }
-    started_ = M5.Mic.record(buf_, N, 16000);
+    started_ = M5.Mic.record(buf_, N * 2, 16000, true);
     if (!started_) return fail();
     return fresh && ok();
   }
@@ -305,9 +334,9 @@ class ImuSensor : public Sensor {
 namespace sensors {
 
 static std::unique_ptr<Sensor> sensor;
-static String   roleName = "none", issue;
+static String   roleName = "none";
 static uint8_t  segAddr = 0, segErrors = 0;
-static bool     useI2c = false, changed = false;
+static bool     useI2c = false;
 static uint32_t lastScan = 0;
 
 static void setRole(const char* r) {
@@ -330,7 +359,7 @@ static bool tryStart(Sensor* s) {
 static bool scan() {
   if (present(0x44)) return tryStart(new EnvSensor);
   if (present(0x29)) return tryStart(new TofSensor);
-  if (present(0x5A)) return tryStart(new TmosSensor);
+  if (present(0x5A)) return tryStart(new TmosSensor());
   if (present(0x23)) return tryStart(new LightSensor);
   if (present(0x26)) return tryStart(new ScaleSensor);
   for (uint8_t a = 0x30; a <= 0x3F; ++a) {  // 7セグはスイッチで番地が変わる

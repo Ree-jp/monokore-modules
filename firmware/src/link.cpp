@@ -1,6 +1,7 @@
 #include "link.h"
 
 #include <ArduinoJson.h>
+#include <M5Unified.h>
 #include <NimBLEDevice.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
@@ -25,11 +26,23 @@ static constexpr const char* CH_CERT = "6d6f6e6f-6b6f-7265-8000-000000000005";  
 static WebSocketsClient     ws;
 static WiFiUDP              udp;
 static bool                 wsUp = false, wsStarted = false, udpOpen = false;
-static volatile bool        bleUp = false;
+static volatile uint8_t     bleCount = 0;  // Bluetoothでつながっている相手の数(スマホ・親機)
 static String               serverHost, authHeader;
 static uint16_t             serverPort = 0;
 static QueueHandle_t        inbox;  // Bluetoothの命令をループ側へわたす
 static NimBLECharacteristic *chInfo, *chData, *chCert, *chNets;
+
+// Core2の親機。つながっている間は親機の表示を優先し、Wi-Fiは休む(電波をゆずる)
+static volatile uint16_t    masterConn = BLE_HS_CONN_HANDLE_NONE;
+static volatile bool        masterDropped = false;  // 親機が切れた(Bluetooth側のタスクが書く)
+static String               masterName_;
+static uint32_t             masterGoneAt = 0;       // 切れた時刻。しばらく待ってからWi-Fiにもどる
+static bool                 wifiPaused = false;
+
+struct Inbound {  // Bluetoothで届いた命令と、送ってきた相手
+  String*  text;
+  uint16_t conn;
+};
 
 // Wi-Fi。番号は config.nets と states で共通
 static std::vector<mk::NetState> states;
@@ -69,6 +82,7 @@ static String infoJson(bool forPhone) {
   d["quiet"] = config.quiet;
   d["fw"] = FW_VERSION;
   if (*sensors::problem()) d["problem"] = sensors::problem();
+  if (masterUp()) d["master"] = masterName_;
   if (forPhone) {  // パスワードはどこにも返さない
     d["ssid"] = currentNet() ? currentNet()->ssid : "";
     d["wifi"] = wifiUp();
@@ -102,16 +116,32 @@ static void refreshInfo() {
   chNets->setValue(netsJson());
 }
 
+// 広告に役割と「親機とつながっているか」を入れる。親機はつながる前に一覧で見分けられる
+static void updateAdvert() {
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  if (!adv) return;
+  NimBLEAdvertisementData a, r;
+  a.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  a.addServiceUUID(SERVICE);
+  const uint8_t m[] = {0xFF, 0xFF, ADV_MAGIC, ADV_VERSION, (uint8_t)roleIndex(sensors::role()),
+                       (uint8_t)(masterUp() ? ADV_HAS_MASTER : 0)};
+  a.setManufacturerData(m, sizeof(m));
+  r.setName(deviceId.c_str());
+  adv->enableScanResponse(true);
+  adv->setAdvertisementData(a);
+  adv->setScanResponseData(r);
+}
+
 void sendHello() {
-  if (wsUp) {
-    String s = infoJson(false);
-    ws.sendTXT(s);
-  }
+  String s = infoJson(false);
+  if (wsUp) ws.sendTXT(s);
+  if (masterUp()) chData->notify(s, masterConn);
+  updateAdvert();
   refreshInfo();
 }
 
 static void sendReadings(const Reading* r, size_t n) {
-  if (!n || (!wsUp && !bleUp)) return;
+  if (!n || (!wsUp && !bleCount)) return;
   JsonDocument d;
   d["t"] = "data";
   JsonObject v = d["v"].to<JsonObject>();
@@ -122,7 +152,7 @@ static void sendReadings(const Reading* r, size_t n) {
   String out;
   serializeJson(d, out);
   if (wsUp) ws.sendTXT(out);
-  if (bleUp) chData->notify(out);
+  if (bleCount) chData->notify(out);
 }
 
 void sendValues() {
@@ -132,15 +162,18 @@ void sendValues() {
 void sendBoard() { sendReadings(sensors::board().data(), sensors::board().size()); }
 
 void sendEvent(const char* name) {
-  if (!wsUp) return;
   String s = String("{\"t\":\"event\",\"e\":\"") + name + "\"}";
-  ws.sendTXT(s);
+  if (wsUp) ws.sendTXT(s);
+  if (masterUp()) chData->notify(s, masterConn);
 }
 
 // ---- Wi-Fi とサーバー -------------------------------------------------
 bool wifiUp() { return WiFi.status() == WL_CONNECTED; }
 bool serverUp() { return wsUp; }
-bool phoneUp() { return bleUp; }
+bool masterUp() { return masterConn != BLE_HS_CONN_HANDLE_NONE; }
+bool phoneUp() { return bleCount > (masterUp() ? 1 : 0); }
+String masterName() { return masterName_; }
+bool linked() { return wsUp || masterUp(); }
 
 static String certJson() {
   JsonDocument d;
@@ -422,20 +455,30 @@ static void onWs(WStype_t type, uint8_t* data, size_t len) {
 
 // ---- Bluetooth --------------------------------------------------------
 class ServerEvents : public NimBLEServerCallbacks {
-  void onConnect(NimBLEServer*, NimBLEConnInfo&) override { bleUp = true; }
-  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override { bleUp = false; }
+  void onConnect(NimBLEServer*, NimBLEConnInfo&) override {
+    bleCount = bleCount + 1;
+    // 親機とスマホが同時につなげるよう、空きがあれば広告を続ける
+    if (bleCount < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) NimBLEDevice::startAdvertising();
+  }
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int) override {
+    if (bleCount) bleCount = bleCount - 1;
+    if (info.getConnHandle() == masterConn) {
+      masterConn = BLE_HS_CONN_HANDLE_NONE;
+      masterDropped = true;
+    }
+  }
 };
 
 class CommandEvents : public NimBLECharacteristicCallbacks {
-  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo&) override {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     const NimBLEAttValue v = c->getValue();
-    auto* s = new String((const char*)v.data(), v.length());
-    if (xQueueSend(inbox, &s, 0) != pdTRUE) delete s;
+    Inbound in{new String((const char*)v.data(), v.length()), info.getConnHandle()};
+    if (xQueueSend(inbox, &in, 0) != pdTRUE) delete in.text;
   }
 };
 
 static void beginBle() {
-  inbox = xQueueCreate(4, sizeof(String*));
+  inbox = xQueueCreate(6, sizeof(Inbound));
   NimBLEDevice::init(deviceId.c_str());
   NimBLEDevice::setMTU(517);
   NimBLEDevice::setSecurityAuth(true, false, true);  // ペアリングを覚える / 番号の入力なし / 新しい方式
@@ -451,16 +494,78 @@ static void beginBle() {
   chCert->setValue("{}");
   // 覚えているWi-Fiの名前から行動が分かってしまうので、これも暗号化した接続だけ
   chNets = svc->createCharacteristic(CH_NETS, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC, 512);
-  // パスワードが通るので、命令は暗号化した接続からだけ受けつける
-  svc->createCharacteristic(CH_CMD, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC, 512)
+  // パスワードが通るので、命令は暗号化した接続からだけ受けつける。親機は返事なしの書き込みで表示を送る
+  svc->createCharacteristic(CH_CMD, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_ENC, 512)
       ->setCallbacks(new CommandEvents);
   refreshInfo();
   server->start();
-  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-  adv->enableScanResponse(true);
-  adv->addServiceUUID(SERVICE);
-  adv->setName(deviceId.c_str());
-  adv->start();
+  updateAdvert();
+  NimBLEDevice::getAdvertising()->start();
+}
+
+// StickS3は電池が小さく、Wi-Fiの送信とhttpsの計算が重なると電圧が下がって再起動する(Brownout)。
+// USBにつないでいても電池を通して動くので、送信の強さを少し下げて電流の山を小さくする
+static void tunePower() {
+  if (M5.getBoard() == m5::board_t::board_M5StickS3) WiFi.setTxPower(WIFI_POWER_15dBm);
+}
+
+// ---- 親機 -------------------------------------------------------------
+static void pauseWifi() {
+  if (wifiPaused) return;
+  wifiPaused = true;
+  Serial.println("wifi: paused (master)");
+  reconnectServer();
+  if (scanning) {
+    esp_wifi_scan_stop();
+    WiFi.scanDelete();
+  }
+  trying = scanning = false;
+  WiFi.disconnect();
+  WiFi.mode(WIFI_OFF);
+  loaded = forced = -1;
+  if (udpOpen) {
+    udp.stop();
+    udpOpen = false;
+  }
+}
+
+static void resumeWifi() {
+  wifiPaused = false;
+  Serial.println("wifi: resumed");
+  WiFi.mode(WIFI_STA);
+  tunePower();
+  loaded = forced = -1;
+  resumeAt = millis() + 500;
+}
+
+static String claimMaster(uint16_t conn, String name) {
+  if (masterUp() && masterConn != conn) return "ほかの親機「" + masterName_ + "」とつながっています";
+  name.trim();
+  if (name.length() > 48) name = name.substring(0, 48);
+  masterConn = conn;
+  masterName_ = name.length() ? name : String("親機");
+  masterGoneAt = 0;
+  Serial.println("master: " + masterName_);
+  outputs::clear();  // サーバーから届いていた表示は消す
+  pauseWifi();
+  sendHello();
+  return "";
+}
+
+static void tickMaster() {
+  if (masterDropped) {
+    masterDropped = false;
+    Serial.println("master: gone");
+    masterName_ = "";
+    masterGoneAt = millis() | 1;
+    updateAdvert();
+    refreshInfo();
+  }
+  // 親機の入れなおしなどで少し切れただけなら、Wi-Fiにはもどらない
+  if (wifiPaused && !masterUp() && masterGoneAt && millis() - masterGoneAt > 20000) {
+    masterGoneAt = 0;
+    resumeWifi();
+  }
 }
 
 // ---- まとめ -----------------------------------------------------------
@@ -468,12 +573,16 @@ void begin() {
   states.resize(config.nets.size());
   beginBle();
   WiFi.mode(WIFI_STA);
+  tunePower();
   WiFi.setHostname(deviceId.c_str());
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
     dropReason = info.wifi_sta_disconnected.reason;
     Serial.printf("wifi: dropped (reason %u)\n", info.wifi_sta_disconnected.reason);
   },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  // Wi-Fiは動き出すたびに送信の強さが元にもどる(大学のWi-Fiの設定でもやり直される)ので、そのたびにかけ直す
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { tunePower(); }, ARDUINO_EVENT_WIFI_STA_START);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { tunePower(); }, ARDUINO_EVENT_WIFI_STA_CONNECTED);
   WiFi.setAutoReconnect(false);  // つなぎ直しは tickWifi() がする
   ws.onEvent(onWs);
   ws.setReconnectInterval(2000);
@@ -481,20 +590,29 @@ void begin() {
 }
 
 void tick() {
-  String* cmd;
-  while (xQueueReceive(inbox, &cmd, 0) == pdTRUE) {
-    const String err = handleCommand(*cmd, From::Phone);
-    delete cmd;
+  Inbound in;
+  while (xQueueReceive(inbox, &in, 0) == pdTRUE) {
+    JsonDocument cmd;
+    deserializeJson(cmd, *in.text);  // 読めなければ handleCommand が理由を返す
+    const char* c = cmd["c"] | "";
+    const bool  fromMaster = masterUp() && in.conn == masterConn;
+    String      err;
+    if (!strcmp(c, "master")) err = claimMaster(in.conn, cmd["name"] | "");
+    else err = handleCommand(*in.text, fromMaster ? From::Master : From::Phone);
+    delete in.text;
+    refreshInfo();
+    if (fromMaster && !strcmp(c, "show") && err.isEmpty()) continue;  // 表示はしょっちゅう届くので返事しない
     JsonDocument d;
     d["t"] = "ack";
     d["ok"] = err.isEmpty();
     if (err.length()) d["err"] = err;
     String s;
     serializeJson(d, s);
-    refreshInfo();
-    chData->notify(s);
+    chData->notify(s, in.conn);  // 返事は送ってきた相手にだけ
   }
 
+  tickMaster();
+  if (wifiPaused) return;
   tickWifi();
 
   static bool wasUp = false;
@@ -516,8 +634,8 @@ void tick() {
   static uint32_t lastNote = 0;
   if (!wsUp && millis() - lastNote >= 10000) {
     lastNote = millis();
-    Serial.printf("server: waiting (free heap %u, largest %u, phone %d)\n", (unsigned)ESP.getFreeHeap(),
-                  (unsigned)ESP.getMaxAllocHeap(), bleUp);
+    Serial.printf("server: waiting (free heap %u, largest %u, ble %u)\n", (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap(), (unsigned)bleCount);
   }
 }
 

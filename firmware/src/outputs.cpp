@@ -10,6 +10,7 @@
 namespace outputs {
 
 static constexpr uint32_t CYCLE_MS = 3000;  // 項目が複数あるときに切りかえる間隔
+static constexpr uint32_t SLEEP_MS = 5000;  // Stickはこの間ボタンを押さないと画面を消す
 
 static M5Canvas          canvas(&M5.Display);
 static bool              hasLcd = false;
@@ -19,6 +20,9 @@ static size_t            index_ = 0;
 static bool              wasAlert = false;
 static String            lastSeg;
 static int               lastSegLevel = -1;
+static bool              sleeps = false;  // 画面を自動で消すボード
+static bool              asleep = false;
+static uint32_t          activeAt = 0;    // 最後にボタンが押された時刻
 
 // ---- 何を出すか -------------------------------------------------------
 static std::vector<Item> items() {
@@ -75,15 +79,15 @@ static void drawLcd(const std::vector<Item>& list, const Item* cur, bool flash) 
   canvas.drawString(config.name, 6, 3);
   canvas.fillRect(w - 100, 0, 100, 22, flash ? TFT_RED : TFT_BLACK);
   statusDot(w - 92, link_::wifiUp(), "W");
-  statusDot(w - 62, link_::serverUp(), "S");
+  statusDot(w - 62, link_::linked(), link_::masterUp() ? "親" : "S");
   statusDot(w - 32, link_::phoneUp(), "B");
 
   if (!cur) {
     canvas.setTextDatum(textdatum_t::middle_center);
     canvas.setTextColor(TFT_YELLOW);
-    const bool fresh = config.nets.empty();
-    canvas.drawString(fresh ? "スマホのBluetoothで" : link_::serverUp() ? "つなぎ方を" : "サーバーを", w / 2, h / 2 - 14);
-    canvas.drawString(fresh ? "せっていしてね" : link_::serverUp() ? "えらんでね" : "さがしています", w / 2, h / 2 + 8);
+    const bool fresh = config.nets.empty() && !link_::masterUp();
+    canvas.drawString(fresh ? "親機かスマホで" : link_::linked() ? "つなぎ方を" : "サーバーを", w / 2, h / 2 - 14);
+    canvas.drawString(fresh ? "せっていしてね" : link_::linked() ? "えらんでね" : "さがしています", w / 2, h / 2 + 8);
     canvas.setTextColor(TFT_WHITE);
     canvas.drawString(deviceId, w / 2, h / 2 + 36);
   } else if (wide && list.size() > 1) {  // 大きい画面なら一覧で見せる
@@ -135,7 +139,7 @@ static void drawLeds(const Item* cur, bool blinkOff, bool identifying) {
   } else if (cur) {
     color = mk::heatColor(cur->pos);
     level = isnan(cur->pos) ? 1 : cur->pos;
-  } else if (!link_::serverUp()) {
+  } else if (!link_::linked()) {
     color = blinkOff ? 0 : 0x000040;  // つながるのを待っている
   }
   const size_t lit = n == 1 ? 1 : 1 + lroundf(level * (n - 1));
@@ -157,7 +161,7 @@ static void drawSeg(const Item* cur, bool dim) {
   }
   char buf[16];
   if (cur) mk::segText(cur->value, cur->dec, cur->segUnit, buf, sizeof(buf));
-  else strcpy(buf, config.nets.empty() ? " 5Et" : link_::serverUp() ? "----" : "Conn");
+  else strcpy(buf, link_::linked() ? "----" : config.nets.empty() ? " 5Et" : "Conn");
   // 抜き差しに気づけるよう、同じ内容でも1秒ごとに書く
   static uint32_t wroteAt = 0;
   if (lastSeg != buf || millis() - wroteAt > 1000) {
@@ -171,13 +175,15 @@ static void drawSeg(const Item* cur, bool dim) {
 
 // ---- 外から呼ぶもの ---------------------------------------------------
 void applyBrightness() {
-  M5.Display.setBrightness(20 + config.bright * 2);
+  if (!asleep) M5.Display.setBrightness(20 + config.bright * 2);
   M5.Led.setBrightness(4 + config.bright * 3 / 4);  // まぶしすぎないように上限をおさえる
   lastSegLevel = -1;
 }
 
 void begin() {
   hasLcd = M5.Display.width() > 64;
+  sleeps = M5.getBoard() == m5::board_t::board_M5StickS3 || M5.getBoard() == m5::board_t::board_M5StickCPlus2;
+  activeAt = millis();
   if (hasLcd) {
     if (M5.Display.width() < M5.Display.height()) M5.Display.setRotation(1);
     canvas.setColorDepth(8);  // メモリ節約
@@ -205,7 +211,18 @@ static void beep(float hz, uint32_t ms) {
   if (!config.quiet && M5.Speaker.isEnabled()) M5.Speaker.tone(hz, ms);
 }
 
+bool wake() {
+  activeAt = millis();
+  if (!asleep) return false;
+  asleep = false;
+  M5.Display.wakeup();
+  applyBrightness();
+  lastDraw = 0;  // すぐ描く
+  return true;
+}
+
 void identify() {
+  wake();
   identifyUntil = millis() + 3000;
   beep(1760, 150);
 }
@@ -243,11 +260,16 @@ void tick() {
 
   const bool identifying = (int32_t)(identifyUntil - now) > 0;
   const bool off = now / 250 % 2;
-  if (hasLcd) drawLcd(list, cur, (alert || identifying) && !off);
+  if (hasLcd && sleeps && !asleep && now - activeAt > SLEEP_MS) {
+    asleep = true;
+    M5.Display.setBrightness(0);
+    M5.Display.sleep();  // 液晶とバックライトを止める
+  }
+  if (hasLcd && !asleep) drawLcd(list, cur, (alert || identifying) && !off);
   drawLeds(cur, off, identifying);
   drawSeg(cur, (identifying || (cur && cur->alert)) && off);
   if (M5.getBoard() == m5::board_t::board_M5NanoC6)
-    M5.Power.setLed(link_::serverUp() ? 40 : 0);  // 青い小さいLED = サーバーにつながっている
+    M5.Power.setLed(link_::linked() ? 40 : 0);  // 青い小さいLED = サーバーか親機につながっている
 }
 
 }  // namespace outputs

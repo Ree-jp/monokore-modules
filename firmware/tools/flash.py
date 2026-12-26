@@ -2,6 +2,7 @@
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -104,9 +105,34 @@ def find() -> list[tuple[str, str]]:
             sys.exit("やめました。何も書き込んでいません")
 
 
+def wait_port(board: str, port: str, seconds: int = 120) -> bool:
+    """種類を調べたときの再起動で、USBから消える本体がある(StickS3など)。消えていたら、つなぎ直すのを待つ"""
+    if Path(port).exists():
+        return True
+    print(f"\n{BOARDS[board]} がUSBから見えなくなりました。書き込みモードにしてください（{seconds}秒待ちます）。")
+    if board == "sticks3":
+        print("  USBをつないだまま、横の電源ボタンを約2秒長押しし、中の緑のLEDが点滅したらはなす")
+    elif board == "nanoc6":
+        print("  本体のボタンを押しながらUSBをさし直す")
+    else:
+        print("  USBケーブルをさし直す")
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if Path(port).exists():
+            time.sleep(1)  # つながった直後は開けないことがある
+            return True
+        time.sleep(0.5)
+    print(f"ERROR: {port} が見つかりませんでした")
+    return False
+
+
 def flash(board: str, port: str) -> bool:
     print(f"\n===== {BOARDS[board]} ({port}) に書き込みます =====", flush=True)
-    return subprocess.run([ROOT / "pio", "run", "-e", board, "-t", "upload", "--upload-port", port], check=False).returncode == 0
+    build = [ROOT / "pio", "run", "-e", board]
+    # ビルドには時間がかかるので先にすませ、書き込む直前にポートを確かめる
+    if subprocess.run(build, check=False).returncode != 0 or not wait_port(board, port):
+        return False
+    return subprocess.run([*build, "-t", "upload", "--upload-port", port], check=False).returncode == 0
 
 
 def main() -> None:
