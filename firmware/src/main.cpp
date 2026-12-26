@@ -5,15 +5,22 @@
 //   Wi-Fiの設定や名前の変更は、スマホのBluetoothかUSBシリアルから行う。
 //
 //   ボタン: 短く押す = 次の項目 / 1秒長押し = ゼロあわせ
+//
+//   Core2だけは「親機モード」にもなれる(master.cpp / ui.cpp)。Wi-Fiもサーバーも使わず、
+//   Bluetoothでなかまのモジュールとつながり、タッチ画面でつなぎ方を決める。
+//   切りかえ: 初めての起動で選ぶ / 右下のボタン(C)を2秒長押し / {"c":"mode","v":"master"|"wifi"}
 
 #include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <mkcore.h>
 
 #include "link.h"
+#include "master.h"
 #include "outputs.h"
 #include "sensors.h"
+#include "ui.h"
 
 Config config;
 String deviceId, boardName;
@@ -21,6 +28,19 @@ String deviceId, boardName;
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // httpsの接続処理には標準の8KBだと余裕がない
 
 static uint32_t restartAt = 0;
+static void     printPower();
+static bool     masterMode = false;  // Core2の親機モードで動いている
+
+static bool canBeMaster() { return M5.getBoard() == m5::board_t::board_M5StackCore2; }
+
+// どちらで使うかをきいて、変わったら起動し直す
+static void askMode(bool cancelable) {
+  const String m = ui::chooseMode(cancelable);
+  if (m.isEmpty() || m == config.mode) return;
+  config.mode = m;
+  config.save();
+  if (cancelable) ESP.restart();
+}
 
 // ---- 設定の保存 -------------------------------------------------------
 static String netKey(size_t i) { return "net" + String(i); }
@@ -52,6 +72,7 @@ void Config::load() {
   role = p.getString("role", "auto");
   bright = p.getUChar("bright", 50);
   quiet = p.getBool("quiet", false);
+  mode = p.getString("mode", "");
   p.end();
   if (old && saveNets()) {
     p.begin("monokore", false);
@@ -93,6 +114,7 @@ void Config::save() const {
   p.putString("role", role);
   p.putUChar("bright", bright);
   p.putBool("quiet", quiet);
+  p.putString("mode", mode);
   p.end();
 }
 
@@ -121,6 +143,7 @@ String handleCommand(const String& json, link_::From from) {
   const String    c = d["c"] | "";
 
   if (c == "show") {
+    if (from == link_::From::Server && link_::masterUp()) return "";  // 親機の表示を優先する
     showItems(d);
   } else if (c == "identify") {
     outputs::identify();
@@ -151,6 +174,20 @@ String handleCommand(const String& json, link_::From from) {
     config.role = r;
     config.save();
     restartAt = millis() + 500;  // ピンの使い方が変わるので起動し直す
+  } else if (c == "bench") {
+    if (!masterMode) return "親機モードのときだけ使えます";
+    ui::bench();
+  } else if (c == "power") {
+    printPower();
+  } else if (c == "mode") {
+    // Core2だけ: Wi-Fi(サーバー)で使うか、Bluetoothの親機として使うか
+    if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
+    const String m = d["v"] | "";
+    if (m != "wifi" && m != "master") return "wifi か master をえらんでください";
+    if (m == "master" && !canBeMaster()) return "親機になれるのはCore2だけです";
+    config.mode = m;
+    config.save();
+    restartAt = millis() + 500;
   } else if (c == "trust") {
     if (from == link_::From::Server) return "この設定はBluetoothから変えてください";
     return link_::trust(d["sha"] | "", from);
@@ -181,6 +218,33 @@ String handleCommand(const String& json, link_::From from) {
     return "知らない命令です: " + c;
   }
   return "";
+}
+
+// 電池と電源のようす。{"c":"power"} でUSBシリアルに出す(充電されないときの手がかり)
+static void printPower() {
+  JsonDocument d;
+  d["t"] = "power";
+  d["bat_mv"] = M5.Power.getBatteryVoltage();
+  d["bat_pct"] = M5.Power.getBatteryLevel();
+  d["charging"] = M5.Power.isCharging();
+  d["vbus_mv"] = M5.Power.getVBUSVoltage();
+  d["grove5v_out"] = M5.Power.getExtOutput();
+#if CONFIG_IDF_TARGET_ESP32S3
+  if (M5.Power.getType() == m5::Power_Class::pmic_m5pm1) {
+    bool chg = false;
+    if (M5.Power.M5pm1.getBatteryCharge(&chg)) d["chg_en"] = chg;
+    const auto src = M5.Power.M5pm1.getPowerSource();  // bit0=USB bit1=Groveの5V bit2=電池
+    d["src_usb"] = (src & 1) != 0;
+    d["src_grove"] = (src & 2) != 0;
+    d["src_bat"] = (src & 4) != 0;
+    d["grove5v_mv"] = M5.Power.M5pm1.get5VoutVoltage();
+  }
+#endif
+  d["wifi_tx"] = (int)WiFi.getTxPower() / 4.0;  // dBm
+  d["cpu_mhz"] = getCpuFrequencyMhz();
+  d["heap"] = ESP.getFreeHeap();
+  serializeJson(d, Serial);
+  Serial.println();
 }
 
 // USBシリアルからも、スマホと同じJSONを1行で送れる
@@ -220,6 +284,16 @@ void setup() {
   cfg.output_power = true;  // Groveへ5Vを出す
   M5.begin(cfg);
   M5.BtnA.setHoldThresh(1000);
+#if CONFIG_IDF_TARGET_ESP32S3
+  // StickS3: 充電を許可するビット(PM1のCHG_EN)はライブラリが触らず、電源チップの初期値まかせ。はっきり入れておく
+  if (M5.getBoard() == m5::board_t::board_M5StickS3) {
+    bool was = false;
+    const bool known = M5.Power.M5pm1.getBatteryCharge(&was);
+    M5.Power.setBatteryCharge(true);
+    Serial.printf("charge: %s -> on\n", known ? (was ? "on" : "off") : "?");
+    setCpuFrequencyMhz(160);  // httpsの計算の電流の山を小さくする(速さは足りる)
+  }
+#endif
 
   char      id[16];
   const uint64_t mac = ESP.getEfuseMac();
@@ -230,26 +304,59 @@ void setup() {
 
   config.load();
   sensors::begin();
-  outputs::begin();
-  link_::begin();
-  Serial.printf("\n%s (%s) role=%s fw=%s\n", deviceId.c_str(), boardName.c_str(), sensors::role(),
-                FW_VERSION);
+  if (canBeMaster()) {
+    M5.BtnC.setHoldThresh(2000);
+    // はじめて(Wi-Fiも未設定)なら、どちらで使うかをきく
+    if (config.mode.isEmpty() && config.nets.empty()) askMode(false);
+    masterMode = config.mode == "master";
+  }
+  if (masterMode) {
+    master::begin();
+    ui::begin();
+  } else {
+    outputs::begin();
+    link_::begin();
+  }
+  Serial.printf("\n%s (%s) role=%s fw=%s%s\n", deviceId.c_str(), boardName.c_str(), sensors::role(),
+                FW_VERSION, masterMode ? " master" : "");
+}
+
+// 親機モードのループ。自分のセンサーの値も「なかま」の1台として使う
+static void loopMaster() {
+  if (sensors::poll())
+    if (Sensor* s = sensors::current()) master::feedSelf(s->values, s->count);
+  if (sensors::pollBoard()) master::feedSelf(sensors::board().data(), sensors::board().size());
+  if (M5.BtnC.wasHold()) askMode(true);
+  ui::tick();
 }
 
 void loop() {
   M5.update();
   readSerial();
+  if (restartAt && (int32_t)(millis() - restartAt) >= 0) ESP.restart();
+  if (masterMode) {
+    loopMaster();
+    delay(1);
+    return;
+  }
+  if (canBeMaster() && M5.BtnC.wasHold()) askMode(true);
 
   const bool fresh = sensors::poll();
   if (sensors::roleChanged()) link_::sendHello();
   if (fresh) link_::sendValues();
   if (sensors::pollBoard()) link_::sendBoard();
 
-  if (M5.BtnA.wasClicked() && !link_::confirmTrust()) {
+  // 画面が消えていたら、その押し方は画面をつけるだけにする(離すまで)
+  static bool waking = false;
+  if (M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || M5.BtnPWR.wasPressed()) waking |= outputs::wake();
+  const bool ignore = waking;
+  if (waking && !M5.BtnA.isPressed() && !M5.BtnB.isPressed() && !M5.BtnPWR.isPressed()) waking = false;
+
+  if (!ignore && M5.BtnA.wasClicked() && !link_::confirmTrust()) {
     outputs::next();
     link_::sendEvent("click");
   }
-  if (M5.BtnA.wasHold()) {
+  if (!ignore && M5.BtnA.wasHold()) {
     Sensor* s = sensors::current();
     if (!s || !s->zero()) link_::sendEvent("hold");  // サーバー側で「差」のゼロあわせ
     outputs::identify();
@@ -257,6 +364,5 @@ void loop() {
 
   link_::tick();
   outputs::tick();
-  if (restartAt && (int32_t)(millis() - restartAt) >= 0) ESP.restart();
   delay(1);
 }

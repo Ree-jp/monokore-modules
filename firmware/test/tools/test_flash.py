@@ -21,13 +21,15 @@ REPLIES = {  # esptool 5 の表示の形
 EXPECT = ["nanoc6", "sticks3", "atom-matrix", "stickc-plus2", "core2"]  # ポート名の順
 
 
-def run(ports, answers, fail=()):
+def run(ports, answers, fail=(), gone=()):
     uploads, setups = [], []
 
     def fake_run(command, **_):
         if "esptool" in command:
             chip, size = REPLIES[command[command.index("--port") + 1]]
             return Obj(stdout=f"Connected to X:\nChip type:          {chip}\n\nDetected flash size: {size}\n", returncode=0)
+        if "upload" not in command:
+            return Obj(returncode=0)  # ビルドだけ
         board, port = command[command.index("-e") + 1], command[-1]
         uploads.append((board, port))
         return Obj(returncode=int(port in fail))
@@ -37,6 +39,7 @@ def run(ports, answers, fail=()):
     with (
         mock.patch.object(flash.list_ports, "comports", lambda: found),
         mock.patch.object(flash.subprocess, "run", fake_run),
+        mock.patch.object(flash, "wait_port", lambda _, port: port not in gone),
         mock.patch("builtins.input", mock.Mock(side_effect=answers)),
         mock.patch.object(wifi, "setup", setups.append),
         mock.patch.object(sys, "argv", ["flash.py"]),
@@ -60,6 +63,20 @@ uploads, setups, code = run(known[:2], ["", "y"], fail=known[:1])  # 1台失敗�
 assert len(uploads) == 2 and setups == [[(known[1], "StickS3")]] and code == 1
 assert run(["/dev/cu.usbserial-X"], [""])[0] == []  # 知らないボードは勝手に書かない
 assert run(["/dev/cu.usbserial-X"], ["5", "", "n"])[0] == [("core2", "/dev/cu.usbserial-X")]
+
+uploads, _, code = run(known[:2], ["", "n"], gone=known[1:2])  # 消えたままの1台はとばし、残りは書き込む
+assert uploads == [("nanoc6", known[0])] and code == 1
+
+# 途中でUSBから消えても、もどってくれば続ける。もどらなければあきらめる
+for seen, expect in (([True], True), ([False, False, True], True), ([False] * 9, False)):
+    clock = iter(range(0, 1000, 30))
+    with (
+        mock.patch.object(flash.Path, "exists", mock.Mock(side_effect=seen)),
+        mock.patch.object(flash.time, "sleep", lambda _: None),
+        mock.patch.object(flash.time, "monotonic", lambda: next(clock)),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        assert flash.wait_port("sticks3", "/dev/cu.usbmodem2") is expect
 
 
 class FakePort:

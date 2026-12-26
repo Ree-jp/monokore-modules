@@ -337,7 +337,9 @@ $("#ble-open").onclick = () => {
 function showInfo(i) {
   ble.info = i;
   const wifi = i.wifi ? `Wi-Fi ${i.ssid} に接続中` : i.ssid ? `Wi-Fi ${i.ssid} につながっていません` : "Wi-Fiはまだ設定していません";
-  $("#ble-info").textContent = `${i.name}（${ROLES[i.role]?.label ?? i.role}・${i.board}）　${wifi}　${i.server ? "サーバー接続中" : "サーバー未接続"}${i.problem ? `　${i.problem}` : ""}`;
+  const link = i.master ? `親機「${i.master}」とつながっています（表示は親機が決めます）` : i.server ? "サーバー接続中" : "サーバー未接続";
+  $("#ble-info").textContent = `${i.name}（${ROLES[i.role]?.label ?? i.role}・${i.board}）　${wifi}　${link}${i.problem ? `　${i.problem}` : ""}`;
+  $("#ble-master-row").hidden = i.board !== "Core2";
 }
 
 /** 本体の情報を読み直す。信頼を待つ証明書があれば、それも出す */
@@ -468,6 +470,8 @@ $("#ble-quiet").onchange = (e) => bleDo({ c: "quiet", v: e.target.checked }, e.t
 $("#ble-bright").onchange = (e) => bleDo({ c: "bright", v: Number(e.target.value) }, "明るさを変えました");
 $("#ble-identify").onclick = () => bleDo({ c: "identify" }, "光っているのが、つないでいるモジュールです");
 $("#ble-leave").onclick = () => ble.mod?.close();
+// Core2だけ: 本体の画面でモジュールをまとめる「親機モード」にする。もどすときはCore2の「せってい」から
+$("#ble-master").onclick = () => bleDo({ c: "mode", v: "master" }, "親機モードにしました。Core2が起動し直します");
 
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 

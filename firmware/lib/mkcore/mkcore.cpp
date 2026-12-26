@@ -4,30 +4,42 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
+
 namespace mk {
 
+// server/public/meta.js の KEYS と同じ内容にすること(server/keys.test.ts で確かめている)
 static const KeyInfo KEYS[] = {
-    {"temp", "おんど", "℃", 'C', 1, 10, 40},
-    {"hum", "しつど", "%", 'H', 0, 20, 90},
-    {"pres", "きあつ", "hPa", 0, 0, 980, 1040},
-    {"dist", "きょり", "cm", 0, 1, 0, 200},
-    {"lux", "あかるさ", "lx", 0, 0, 0, 1000},
-    {"pir", "ひと", "", 0, 0, 0, 1},
-    {"mot", "うごき", "", 0, 0, 0, 1},
-    {"mag", "じしゃく", "", 0, 0, 0, 1},
-    {"snd", "おと", "", 0, 0, 0, 100},
-    {"acc", "ゆれ", "G", 0, 2, 1, 4},
-    {"wt", "おもさ", "g", 0, 1, 0, 1000},
-    {"tilt", "かたむき", "°", 0, 0, 0, 180},
-    {"bat", "でんち", "%", 0, 0, 0, 100},
-    {"chip", "ほんたいのおんど", "℃", 'C', 0, 20, 80},
-    {"rssi", "でんぱ", "dBm", 0, 0, -90, -40},
+    {"temp", "おんど", "℃", 'C', 1, 10, 40, 0, 10, nullptr, nullptr},
+    {"hum", "しつど", "%", 'H', 0, 20, 90, 0, 30, nullptr, nullptr},
+    {"pres", "きあつ", "hPa", 0, 1, 980, 1040, 0, 5, nullptr, nullptr},
+    {"dist", "きょり", "cm", 0, 1, 0, 200, 0, 100, nullptr, nullptr},
+    {"lux", "あかるさ", "lx", 0, 0, 0, 1000, 0, 500, nullptr, nullptr},
+    {"pir", "ひと", "", 0, 0, 0, 1, 0, 1, "いない", "いる"},
+    {"mot", "うごき", "", 0, 0, 0, 1, 0, 1, "なし", "あり"},
+    {"mag", "じしゃく", "", 0, 0, 0, 1, 0, 1, "なし", "あり"},
+    {"snd", "おと", "", 0, 0, 0, 100, 0, 50, nullptr, nullptr},
+    {"acc", "ゆれ", "G", 0, 2, 1, 4, 0, 3, nullptr, nullptr},
+    {"wt", "おもさ", "g", 0, 1, 0, 1000, 0, 500, nullptr, nullptr},
+    {"tilt", "かたむき", "°", 0, 0, 0, 180, 0, 90, nullptr, nullptr},
+    {"bat", "でんち", "%", 0, 0, 0, 100, 0, 50, nullptr, nullptr},
+    {"chip", "本体のおんど", "℃", 'C', 0, 20, 80, 0, 20, nullptr, nullptr},
+    {"rssi", "でんぱ", "dBm", 0, 0, -90, -40, 0, 30, nullptr, nullptr},
 };
 
 const KeyInfo* keyInfo(const char* key) {
-  for (const auto& k : KEYS)
-    if (!strcmp(k.key, key)) return &k;
-  return nullptr;
+  const int i = keyIndex(key);
+  return i < 0 ? nullptr : &KEYS[i];
+}
+
+size_t         keyCount() { return sizeof(KEYS) / sizeof(KEYS[0]); }
+const KeyInfo& keyAt(size_t i) { return KEYS[i]; }
+
+int keyIndex(const char* key) {
+  if (!key) return -1;
+  for (size_t i = 0; i < keyCount(); ++i)
+    if (!strcmp(KEYS[i].key, key)) return (int)i;
+  return -1;
 }
 
 int pickNetwork(const NetState* s, size_t n, uint32_t now) {
@@ -137,6 +149,104 @@ float Qmp6988Calc::pascal(const uint8_t r[6]) const {
   w1 += w3 >> 15;
   w1 = (w1 / 32767) >> 11;
   return (float)(int32_t)(w1 + b00_) / 16.0f;
+}
+
+// ---- つなぎ方 ---------------------------------------------------------
+static const OpInfo OPS[OP_COUNT] = {
+    {"a", "そのまま", false, ""},
+    {"a-b", "ひき算（A − B）", true, "の差"},
+    {"abs", "ちがいの大きさ（いつもプラス）", true, "のちがい"},
+    {"avg", "へいきん", true, "のへいきん"},
+    {"max", "大きいほう", true, "の大きいほう"},
+    {"min", "小さいほう", true, "の小さいほう"},
+};
+
+const OpInfo& opInfo(uint8_t op) { return OPS[op < OP_COUNT ? op : 0]; }
+
+int opIndex(const char* code) {
+  for (int i = 0; i < OP_COUNT; ++i)
+    if (code && !strcmp(OPS[i].code, code)) return i;
+  return -1;
+}
+
+static bool validKey(int k) { return k >= 0 && (size_t)k < keyCount(); }
+
+const char* checkLink(const Link& l) {
+  if (l.op >= OP_COUNT) return "計算のしかたをえらんでください";
+  if (l.target.empty()) return "出す場所をえらんでください";
+  if (l.a.node.empty() || !validKey(l.a.key)) return "センサーをえらんでください";
+  if (!OPS[l.op].two) return nullptr;
+  if (l.b.node.empty() || !validKey(l.b.key)) return "センサーをえらんでください";
+  if (l.b.key != l.a.key) return "同じ種類の値どうしをえらんでください";
+  if (l.b.node == l.a.node) return "ちがうモジュールを2つえらんでください";
+  return nullptr;
+}
+
+void defaultRange(Link& l) {
+  if (!validKey(l.a.key)) return;
+  const KeyInfo& k = KEYS[l.a.key];
+  l.lo = isDiff(l.op) ? k.dlo : k.lo;
+  l.hi = isDiff(l.op) ? k.dhi : k.hi;
+}
+
+float rawValue(const Link& l, const Lookup& get) {
+  const float a = get(l.a);
+  if (isnan(a)) return NAN;
+  if (!OPS[l.op < OP_COUNT ? l.op : 0].two) return a;
+  const float b = get(l.b);
+  if (isnan(b)) return NAN;
+  switch (l.op) {
+    case OP_SUB:
+    case OP_ABS: return a - b;  // 絶対値はゼロあわせのあとでとる
+    case OP_AVG: return (a + b) / 2;
+    case OP_MAX: return std::max(a, b);
+    case OP_MIN: return std::min(a, b);
+    default: return NAN;
+  }
+}
+
+float linkValue(const Link& l, const Lookup& get) {
+  const float raw = rawValue(l, get);
+  if (isnan(raw)) return NAN;
+  const float v = raw - l.offset;
+  return l.op == OP_ABS ? fabsf(v) : v;
+}
+
+std::string linkLabel(const Link& l) {
+  if (!validKey(l.a.key)) return "?";
+  return std::string(KEYS[l.a.key].label) + opInfo(l.op).suffix;
+}
+
+LinkItem linkItem(const Link& l, const Lookup& get) {
+  LinkItem it;
+  it.label = linkLabel(l);
+  if (validKey(l.a.key)) {
+    const KeyInfo& k = KEYS[l.a.key];
+    it.unit = k.unit, it.seg = k.segUnit, it.dec = k.dec;
+  }
+  it.v = linkValue(l, get);
+  if (isnan(it.v)) return it;
+  const float span = l.hi - l.lo;
+  it.p = span == 0 ? (it.v >= l.hi ? 1.0f : 0.0f) : std::min(1.0f, std::max(0.0f, (it.v - l.lo) / span));
+  it.alert = (l.cmp == '>' && it.v > l.alertV) || (l.cmp == '<' && it.v < l.alertV);
+  return it;
+}
+
+std::string valueText(int key, float v, uint8_t op) {
+  if (isnan(v) || !validKey(key)) return "--";
+  const KeyInfo& k = KEYS[key];
+  if (k.off && op == OP_A) return v >= 0.5f ? k.on : k.off;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%.*f", k.dec, (double)v);
+  if (buf[0] == '-' && strspn(buf, "-0.") == strlen(buf)) return buf + 1;  // "-0.0" を出さない
+  return buf;
+}
+
+float niceStep(float span) {
+  span = fabsf(span);
+  if (!(span > 0) || !isfinite(span)) return 1;
+  const float raw = span / 20, mag = powf(10, floorf(log10f(raw))), f = raw / mag;
+  return (f < 1.5f ? 1 : f < 3.5f ? 2 : f < 7.5f ? 5 : 10) * mag;
 }
 
 }  // namespace mk
